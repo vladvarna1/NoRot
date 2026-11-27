@@ -7,6 +7,7 @@ const json = (body, status) => new Response(JSON.stringify(body), { status, head
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/suggest') return suggest(request, url, ctx);
     if (!url.pathname.startsWith('/yt/')) return env.ASSETS.fetch(request);
 
     const endpoint = url.pathname.slice(4);
@@ -34,3 +35,21 @@ export default {
     return new Response(body, { status: r.status, headers: { 'content-type': 'application/json', 'x-cache': 'MISS' } });
   }
 };
+
+// Search-as-you-type suggestions, the same ones YouTube's search box shows. Costs no API quota.
+async function suggest(request, url, ctx) {
+  const ref = request.headers.get('Referer') || '';
+  if (!ref.startsWith(url.origin + '/')) return json({ error: 'Forbidden' }, 403);
+  const q = (url.searchParams.get('q') || '').slice(0, 100);
+  if (!q.trim()) return json(['', []], 200);
+  const cacheKey = new Request(url.origin + '/__suggest?q=' + encodeURIComponent(q.toLowerCase()));
+  const hit = await caches.default.match(cacheKey);
+  if (hit) return hit;
+  const r = await fetch('https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&q=' + encodeURIComponent(q));
+  const buf = await r.arrayBuffer();
+  let text; try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('iso-8859-1').decode(buf); }
+  let list = []; try { list = JSON.parse(text)[1] || []; } catch {}
+  const res = new Response(JSON.stringify([q, list.slice(0, 10)]), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=86400' } });
+  ctx.waitUntil(caches.default.put(cacheKey, res.clone()));
+  return res;
+}

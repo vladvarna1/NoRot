@@ -210,22 +210,28 @@ let hsort = LS.get('hsort', 'recent');                                        //
 let hx = LS.get('hx', CAT.filter(t => t.kind === 'smart').map(t => t.id));    // topics switched on in Home → Explore
 let homeTok = 0;
 const SORTS = [['recent', 'Recent'], ['popular', 'Popular'], ['classics', 'Classics']];
+const QSORTS = [['popular', 'Popular'], ['recent', 'Recent'], ['classics', 'Classics'], ['shorts', 'Shorts']];
+const SNOTE = { recent: 'Newest uploads', popular: 'Most viewed, last 30 days', classics: 'All-time must-sees', shorts: 'Educational Shorts · tap one to swipe through them' };
 const daysAgo = n => new Date(Date.now() - n * 864e5).toISOString();
 function homeChips() {
   const chips = [['foryou', 'For you'], ['explore', 'Explore'], ['subs', 'Subscriptions'], ['favs', 'Favourites']];
   if (!chips.some(c => c[0] === hchip) && !hchip.startsWith('q:')) hchip = 'foryou';
   $('#hchips').innerHTML = (hchip.startsWith('q:') ? `<button class="chip on" data-h="${esc(hchip)}">“${esc(hchip.slice(2))}”</button>` : '') +
     chips.map(([id, n]) => `<button class="chip ${id === hchip ? 'on' : ''}" data-h="${esc(id)}">${esc(n)}</button>`).join('');
-  const withSort = hchip === 'explore' || hchip.startsWith('q:');
-  $('#hbar').innerHTML = !withSort ? '' :
+  const isQ = hchip.startsWith('q:');
+  if (!isQ && hsort === 'shorts') hsort = 'recent';
+  const sorts = isQ ? QSORTS : SORTS;
+  $('#hbar').innerHTML = !(isQ || hchip === 'explore') ? '' :
+    (isQ ? `<h2 class="qh">Results for “${esc(hchip.slice(2))}”</h2>` : '') +
     (hchip === 'explore' ? `<div class="tg">${CAT.map(t => `<button class="tchip ${hx.includes(t.id) ? 'on' : ''}" style="--c:${t.color}" data-hx="${t.id}" aria-pressed="${hx.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : '') +
-    `<div class="seg" role="tablist">${SORTS.map(([id, n]) => `<button class="${id === hsort ? 'on' : ''}" data-hs="${id}" role="tab" aria-selected="${id === hsort}">${n}</button>`).join('')}<span class="segnote">${{ recent: 'Newest uploads', popular: 'Most viewed, last 30 days', classics: 'All-time must-sees' }[hsort]}</span></div>`;
+    `<div class="seg" role="tablist">${sorts.map(([id, n]) => `<button class="${id === hsort ? 'on' : ''}" data-hs="${id}" role="tab" aria-selected="${id === hsort}">${n}</button>`).join('')}<span class="segnote">${SNOTE[hsort]}</span></div>`;
 }
 function chPopular(id) {
   // YouTube keeps an all-time "popular uploads" list per channel; cheap to read.
   return cached('cp:' + id, 10080, async () => { try { return await plist('UULP' + id.slice(2), 10); } catch (e) { if (e.fatal) throw e; return []; } });
 }
 async function homeFeed(which) {
+  if (which.startsWith('q:') && hsort === 'shorts') return shortsSearch(which.slice(2));
   if (which.startsWith('q:')) {
     const q = which.slice(2);
     return cached('q:' + hsort + ':' + q.toLowerCase(), 180, async () => {
@@ -273,6 +279,18 @@ async function homeFeed(which) {
     return vids.map(v => [score(v), v]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
   }, true);
 }
+// Educational Shorts on a topic: YouTube's Education + Science & Technology categories, merged in relevance order.
+async function shortsSearch(q) {
+  return cached('qs:' + q.toLowerCase(), 360, async () => {
+    const base = { part: 'id', type: 'video', videoDuration: 'short', q, maxResults: 50, relevanceLanguage: 'en' };
+    const res = await Promise.all(['27', '28'].map(c => yt('search', { ...base, videoCategoryId: c }).catch(e => { if (e.fatal) throw e; return { items: [] }; })));
+    const a = res[0].items || [], b = res[1].items || [], ids = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) { if (a[i]) ids.push(a[i].id.videoId); if (b[i]) ids.push(b[i].id.videoId); }
+    return (await details([...new Set(ids)])).filter(v => v.s > 0 && v.s <= 180);
+  });
+}
+const shortCardHTML = (v, i) => `<button class="scard" data-sv="${i}"><div class="sthumb"><img src="${esc(v.th)}" alt="" loading="lazy"><span class="dur">${fmtDur(v.s)}</span></div><b>${esc(v.t)}</b><span>${esc(v.ch)} · ${views(v.vw)}</span></button>`;
+let lastShortList = [];
 async function renderHome() {
   homeChips();
   const tok = ++homeTok, L = $('#hlist');
@@ -284,9 +302,11 @@ async function renderHome() {
       L.innerHTML = hchip === 'subs' ? emptyHTML('No subscriptions yet', 'Connect your Google account in the You tab to bring in your subscriptions.', '<button class="btn pri" data-go="you">Connect Google</button>')
         : hchip === 'favs' ? emptyHTML('No favourites yet', 'Star creators in Creators, on Shorts or under any video.', '<button class="btn pri" data-go="explore">Find creators</button>')
         : hchip === 'explore' ? emptyHTML('Pick a topic', 'Switch on at least one topic above.')
+        : hchip.startsWith('q:') ? emptyHTML('No results', hsort === 'shorts' ? 'No educational Shorts found for that. Try a broader topic.' : 'Try different words or another tab.')
         : emptyHTML('Nothing here yet', 'Try another chip or refresh in the You tab.');
       return;
     }
+    if (hchip.startsWith('q:') && hsort === 'shorts') { lastShortList = list.filter(v => !hidden[v.cid]); L.innerHTML = '<div class="sgrid">' + lastShortList.map(shortCardHTML).join('') + '</div>'; return; }
     L.innerHTML = gridHTML(list);
     fillAvatars(list.map(v => v.cid)).then(() => { if (tok === homeTok) $$('#hlist .card').forEach(c => { const v = VID.get(c.dataset.v); if (v && AV[v.cid]) c.querySelector('.av').outerHTML = avHTML(v.cid, v.ch); }); }).catch(() => {});
   } catch (e) { if (tok === homeTok) L.innerHTML = errHTML(e); }
@@ -329,7 +349,9 @@ async function weightedPick(handles, n) {
   }
   return { ids: out, weight };
 }
+let shortQ = LS.get('shortQ', '');
 async function loadShorts(m) {
+  if (m === 'search') return shortQ ? shortsSearch(shortQ) : [];
   return cached('sh:' + m, m === 'default' ? 90 : 150, async () => {
     let ids = [], weight = {};
     if (m === 'default') {
@@ -404,25 +426,38 @@ function renderMore() {
   rendered += next.length;
 }
 const smsg = h => { feedEl.innerHTML = `<div class="smsg"><div>${h}</div></div>`; };
+let startAt = 0;
+function drawModes() {
+  const q = $('.modes .sq');
+  if (shortQ) { q.hidden = false; q.querySelector('span').textContent = shortQ; } else q.hidden = true;
+  $$('.modes [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+}
+// play a topic's educational Shorts in the full Shorts player
+function playShortSearch(q, list, at) {
+  shortQ = q; LS.set('shortQ', q);
+  startAt = at || 0; shortsLoaded = true;
+  setView('shorts'); showMode('search');
+}
 function killPlayers() { for (const r of players.values()) try { r.p.destroy(); } catch {} players.clear(); player = null; }
 async function showMode(m) {
   mode = m; LS.set('mode', m); shortsLoaded = true;
-  $$('.modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  drawModes();
   killPlayers(); cur = -1; rendered = 0; feed = [];
   const tok = ++shortTok;
   if (m === 'fav' && !Object.keys(favs).length) return smsg(emptyHTML('No favourite creators yet', 'Tap the star on any Short, or star creators in the Creators tab. This feed then plays only their Shorts.', '<button class="btn pri" data-go="explore">Pick creators</button>'));
-  smsg('<div class="spin"></div>Loading ' + ({ default: 'your', funny: 'Funny', smart: 'Smart', fav: 'favourite' }[m]) + ' Shorts…');
+  smsg('<div class="spin"></div>Loading ' + ({ default: 'your', funny: 'Funny', smart: 'Smart', fav: 'favourite', search: 'educational' }[m]) + ' Shorts…');
   try {
     const list = await loadShorts(m);
     if (tok !== shortTok) return;
-    feed = orderShorts(remember(list));
+    feed = m === 'search' ? remember(list).filter(v => !hidden[v.cid]) : orderShorts(remember(list));
+    if (m === 'search' && startAt > 0) { const first = feed.splice(startAt, 1)[0]; if (first) feed.unshift(first); startAt = 0; }
     if (!feed.length) return smsg(emptyHTML('No Shorts found', m === 'smart' ? 'Turn on more topics in Creators.' : 'Try another mode or refresh in the You tab.'));
     feedEl.innerHTML = ''; feedEl.scrollTop = 0;
     renderMore();
     if (m === 'default' && !LS.get('subs', []).length && !LS.get('hist', null)) toast('Default is mostly trending for now. Connect Google or import your history in You to make it yours.');
     fillAvatars(feed.slice(0, 80).map(v => v.cid)).then(() => { if (tok === shortTok) $$('#feed .slide').forEach(s => { const v = feed[+s.dataset.i]; const a = s.querySelector('.chb .av'); if (v && a && AV[v.cid]) a.outerHTML = avHTML(v.cid, v.ch); }); }).catch(() => {});
     // warm the other modes in the background so switching is instant
-    setTimeout(() => ['smart', 'funny', 'default'].filter(x => x !== m).forEach(x => loadShorts(x).catch(() => {})), 4000);
+    if (m !== 'search') setTimeout(() => ['smart', 'funny', 'default'].filter(x => x !== m).forEach(x => loadShorts(x).catch(() => {})), 4000);
   } catch (e) { if (tok === shortTok) smsg(errHTML(e)); }
 }
 const slotOf = i => feedEl.querySelector(`.slide[data-i="${i}"]`);
@@ -590,7 +625,7 @@ function tileHTML(t) {
 function renderExplore() {
   exTopic = null;
   const nOn = on.length, nFav = Object.keys(favs).length;
-  $('#explore').innerHTML = `<div class="pad"><h1>Creators</h1><p class="lead">Switch on the topics that feed your Smart Shorts (${nOn} on). Tap a topic to see its creators and star favourites (${nFav} starred).</p></div><div class="tiles">${CAT.map(tileHTML).join('')}</div>`;
+  $('#explore').innerHTML = `<div class="pad"><h1>Topics</h1><div class="how"><p><b>Switches</b> choose what your <b>Smart Shorts</b> show. ${nOn} of ${CAT.filter(t => t.kind === 'smart').length} on.</p><p><b>Tap a topic</b> to see its creators, then <b>★ star</b> the ones you love: starred creators make up your <b>Favs</b> Shorts. ${nFav} starred.</p></div></div><div class="tiles">${CAT.map(tileHTML).join('')}</div>`;
 }
 async function openTopic(id) {
   const t = TOPIC[id]; if (!t) return;
@@ -782,7 +817,41 @@ $('#hbar').addEventListener('click', e => {
   const s = e.target.closest('[data-hs]');
   if (s) { hsort = s.dataset.hs; LS.set('hsort', hsort); renderHome(); }
 });
-$('#sf').addEventListener('submit', e => { e.preventDefault(); const q = $('#sq').value.trim(); if (!q) return; $('#sq').blur(); hchip = 'q:' + q; renderHome(); $('#home').scrollTop = 0; });
+$('#sf').addEventListener('submit', e => { e.preventDefault(); const q = $('#sq').value.trim(); if (!q) return; $('#sq').blur(); hideSugg(); hchip = 'q:' + q; renderHome(); $('#home').scrollTop = 0; });
+// search-as-you-type suggestions (same list YouTube's search box shows)
+const SG_ICON = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>';
+let sgTimer = 0, sgSel = -1;
+const hideSugg = () => { $('#sugg').hidden = true; sgSel = -1; };
+function suggestInto(input, box) {
+  input.addEventListener('input', () => {
+    clearTimeout(sgTimer);
+    const q = input.value.trim(); if (!q) { box.hidden = true; return; }
+    sgTimer = setTimeout(async () => {
+      try {
+        const r = await fetch('/suggest?q=' + encodeURIComponent(q)).then(r => r.json());
+        if (input.value.trim() !== q) return;
+        const list = (r[1] || []).slice(0, 8);
+        box.innerHTML = list.map(x => `<button type="button" data-sg="${esc(x)}">${SG_ICON}<span>${esc(x)}</span></button>`).join('');
+        box.hidden = !list.length; sgSel = -1;
+      } catch {}
+    }, 140);
+  });
+  input.addEventListener('keydown', e => {
+    const items = [...box.querySelectorAll('[data-sg]')]; if (box.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sgSel = (sgSel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items.forEach((b, i) => b.classList.toggle('on', i === sgSel)); input.value = items[sgSel].dataset.sg; }
+    if (e.key === 'Escape') box.hidden = true;
+  });
+  input.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 180));
+  box.addEventListener('mousedown', e => e.preventDefault());
+  box.addEventListener('click', e => { const b = e.target.closest('[data-sg]'); if (!b) return; input.value = b.dataset.sg; box.hidden = true; input.form.requestSubmit(); });
+}
+suggestInto($('#sq'), $('#sugg'));
+suggestInto($('#ssi'), $('#ssugg'));
+// Shorts screen: search educational Shorts by topic
+$('#ssb').onclick = () => { $('#ssf').hidden = false; $('#ssi').value = shortQ; $('#ssi').focus(); };
+$('#ssf').addEventListener('submit', e => { e.preventDefault(); const q = $('#ssi').value.trim(); $('#ssf').hidden = true; $('#ssugg').hidden = true; if (q) playShortSearch(q); });
+$('#ssx').onclick = () => { $('#ssf').hidden = true; $('#ssugg').hidden = true; };
+$('.modes .sq').addEventListener('click', e => { if (e.target.closest('.sqx')) { e.stopPropagation(); shortQ = ''; LS.set('shortQ', ''); if (mode === 'search') showMode('smart'); else drawModes(); } });
 $('#sback').onclick = () => history.back();
 window.addEventListener('popstate', () => { if ($('#sheet').classList.contains('on')) hideSheet(); });
 // Shorts: tap to pause, double-tap to like, buttons in the action column
@@ -817,6 +886,7 @@ document.addEventListener('click', e => {
   if (t.closest('#feed [data-act]')) return;
   const star = t.closest('[data-star]'); if (star) { e.stopPropagation(); return toggleFav(star.dataset.star); }
   const tog = t.closest('[data-tog]'); if (tog) return toggleTopic(tog.dataset.tog);
+  const sc = t.closest('[data-sv]'); if (sc) return playShortSearch(hchip.slice(2), lastShortList, +sc.dataset.sv);
   const card = t.closest('[data-v]'); if (card && !card.closest('nav')) { const v = VID.get(card.dataset.v); if (v) return openVideo(v); }
   const ch = t.closest('[data-ch]'); if (ch) return openChannel(ch.dataset.ch);
   const op = t.closest('[data-open]'); if (op) return openTopic(op.dataset.open);
@@ -835,7 +905,7 @@ document.addEventListener('change', e => { if (e.target.id === 'hIn' && e.target
 /* ================= start ================= */
 drawSound();
 loadGis();
-$$('.modes button[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+drawModes();
 const start = location.hash.slice(1);
 setView(['shorts', 'explore', 'you'].includes(start) ? start : 'home');
 if (view === 'home') renderHome();
