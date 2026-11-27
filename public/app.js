@@ -239,7 +239,7 @@ async function homeFeed(which) {
       if (hsort === 'recent') p.order = 'date';
       else { p.order = 'viewCount'; if (hsort === 'popular') p.publishedAfter = daysAgo(30); }
       const j = await yt('search', p);
-      const v = (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s > 60 || v.live);
+      const v = (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.live || (v.s > 60 && !(v.s <= 180 && /#shorts?\b/i.test(v.t + ' ' + v.d))));
       return hsort === 'recent' ? v : v.sort((a, b) => b.vw - a.vw);
     });
   }
