@@ -371,7 +371,7 @@ function actsHTML(v) {
   return `<div class="acts">
     <button data-act="like" class="${r === 'like' ? 'on' : ''}" aria-label="Like">${IC.like}<span>${num(v.lk) || 'Like'}</span></button>
     <button data-act="dislike" class="${r === 'dislike' ? 'on' : ''}" aria-label="Dislike">${IC.dislike}<span>Dislike</span></button>
-    <button data-act="comments" aria-label="Comments">${IC.comments}<span>${num(v.cm) || '0'}</span></button>
+    <button data-act="comments" aria-label="Comments">${IC.comments}<span>${v.cm != null ? num(v.cm) : 'Comments'}</span></button>
     <button data-act="share" aria-label="Share">${IC.share}<span>Share</span></button>
     <button data-act="fav" class="${isFav(v.cid) ? 'on' : ''}" data-favch="${esc(v.cid)}" aria-label="Favourite creator">${IC.fav}<span>Fav</span></button>
     <button data-act="nope" aria-label="Not for me">${IC.nope}<span>Not for me</span></button>
