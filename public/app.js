@@ -29,7 +29,7 @@ const ICON = {
 };
 
 let key = LS.get('key', '');
-let clientId = LS.get('cid', '');
+let clientId = LS.get('cid', '') || '548477676853-c2d0kh0r7ngdoc07i1or67u24leidcoi.apps.googleusercontent.com';
 let on = LS.get('on', CAT.filter(t => t.kind === 'smart').map(t => t.id));
 let favs = LS.get('favs', {});
 let sound = LS.get('sound', false);
