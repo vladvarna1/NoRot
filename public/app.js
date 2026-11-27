@@ -34,9 +34,12 @@ let on = LS.get('on', CAT.filter(t => t.kind === 'smart').map(t => t.id));
 let favs = LS.get('favs', {});
 let sound = LS.get('sound', false);
 let mode = LS.get('mode', 'smart');
-let limit = LS.get('limit', 40);
+let defMin = LS.get('defMin', 15);          // Default-mode Shorts time nudge, minutes per day (0 = off)
+let hidden = LS.get('hidden', {});          // creators marked 'Not for me'
+const RATING = LS.get('rate', {});          // videoId -> 'like' | 'dislike'
+let tokenScope = '';
 let token = null, tokenExp = 0;
-try { const t = JSON.parse(sessionStorage.getItem('bf:tok') || 'null'); if (t && t.exp > Date.now()) { token = t.v; tokenExp = t.exp; } } catch {}
+try { const t = JSON.parse(sessionStorage.getItem('bf:tok') || 'null'); if (t && t.exp > Date.now()) { token = t.v; tokenExp = t.exp; tokenScope = t.sc || ''; } } catch {}
 const AV = LS.get('av', {});
 const NAMES = LS.get('names', {});
 let avDirty = 0;
@@ -80,12 +83,30 @@ async function yt(path, params, auth) {
   }
   return j;
 }
-async function cached(name, ttlMin, fn) {
+// Writes (like, comment, subscribe) go straight to Google with your sign-in token.
+async function ytWrite(method, path, params, body) {
+  const u = new URL(API + path);
+  for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v);
+  const r = await fetch(u, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 204) return {};
+  const j = await r.json().catch(() => ({}));
+  if (j.error) {
+    const reason = j.error.errors?.[0]?.reason || '';
+    if (r.status === 401) { token = null; throw new Error('Google sign-in expired. Tap again to reconnect.'); }
+    if (reason === 'quotaExceeded') throw new Error('Today\'s YouTube quota is used up.');
+    if (reason === 'insufficientPermissions' || r.status === 403 && /scope|permission/i.test(j.error.message || '')) { token = null; throw new Error('Needs the full YouTube permission. Tap again to approve it.'); }
+    throw new Error(j.error.message || 'YouTube refused that action');
+  }
+  return j;
+}
+// swr: when the cache is old, return it instantly and refresh it in the background for next time.
+const inflight = {};
+async function cached(name, ttlMin, fn, swr) {
   const c = LS.get('c:' + name);
   if (c && Date.now() - c.t < ttlMin * 6e4) return c.v;
-  const v = await fn();
-  LS.set('c:' + name, { t: Date.now(), v });
-  return v;
+  const run = () => inflight[name] || (inflight[name] = fn().then(v => { LS.set('c:' + name, { t: Date.now(), v }); return v; }).finally(() => { delete inflight[name]; }));
+  if (c && swr) { run().catch(() => {}); return c.v; }
+  return run();
 }
 async function pool(items, n, fn) {
   const out = new Array(items.length); let i = 0, fatal = null;
@@ -141,7 +162,7 @@ async function details(ids) {
     for (const v of j.items || []) {
       const o = {
         id: v.id, t: v.snippet.title, ch: v.snippet.channelTitle, cid: v.snippet.channelId, pub: v.snippet.publishedAt,
-        s: secs(v.contentDetails.duration), vw: v.statistics?.viewCount || 0,
+        s: secs(v.contentDetails.duration), vw: v.statistics?.viewCount || 0, lk: v.statistics?.likeCount, cm: v.statistics?.commentCount,
         th: v.snippet.thumbnails?.maxres?.url || v.snippet.thumbnails?.high?.url || v.snippet.thumbnails?.medium?.url || '',
         d: (v.snippet.description || '').slice(0, 900), live: v.snippet.liveBroadcastContent !== 'none'
       };
@@ -180,32 +201,55 @@ function toggleFav(id) {
   LS.set('favs', favs);
   LS.del('c:sh:fav'); LS.del('c:home');
   $$(`[data-star="${CSS.escape(id)}"]`).forEach(b => b.classList.toggle('on', isFav(id)));
-  syncShortStar();
 }
 const starBtn = id => `<button class="star ${isFav(id) ? 'on' : ''}" data-star="${esc(id)}" aria-label="Favourite">${STAR}</button>`;
 
 /* ================= HOME ================= */
 let hchip = LS.get('hchip', 'foryou');
+let hsort = LS.get('hsort', 'recent');                                        // recent | popular | classics
+let hx = LS.get('hx', CAT.filter(t => t.kind === 'smart').map(t => t.id));    // topics switched on in Home → Explore
 let homeTok = 0;
+const SORTS = [['recent', 'Recent'], ['popular', 'Popular'], ['classics', 'Classics']];
+const daysAgo = n => new Date(Date.now() - n * 864e5).toISOString();
 function homeChips() {
-  const t = CAT.filter(x => x.kind !== 'smart' || on.includes(x.id));
-  const chips = [['foryou', 'For you'], ['subs', 'Subscriptions'], ['favs', 'Favourites'], ...t.map(x => [x.id, x.name])];
+  const chips = [['foryou', 'For you'], ['explore', 'Explore'], ['subs', 'Subscriptions'], ['favs', 'Favourites']];
   if (!chips.some(c => c[0] === hchip) && !hchip.startsWith('q:')) hchip = 'foryou';
   $('#hchips').innerHTML = (hchip.startsWith('q:') ? `<button class="chip on" data-h="${esc(hchip)}">“${esc(hchip.slice(2))}”</button>` : '') +
     chips.map(([id, n]) => `<button class="chip ${id === hchip ? 'on' : ''}" data-h="${esc(id)}">${esc(n)}</button>`).join('');
+  const withSort = hchip === 'explore' || hchip.startsWith('q:');
+  $('#hbar').innerHTML = !withSort ? '' :
+    (hchip === 'explore' ? `<div class="tg">${CAT.map(t => `<button class="tchip ${hx.includes(t.id) ? 'on' : ''}" style="--c:${t.color}" data-hx="${t.id}" aria-pressed="${hx.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : '') +
+    `<div class="seg" role="tablist">${SORTS.map(([id, n]) => `<button class="${id === hsort ? 'on' : ''}" data-hs="${id}" role="tab" aria-selected="${id === hsort}">${n}</button>`).join('')}<span class="segnote">${{ recent: 'Newest uploads', popular: 'Most viewed, last 30 days', classics: 'All-time must-sees' }[hsort]}</span></div>`;
+}
+function chPopular(id) {
+  // YouTube keeps an all-time "popular uploads" list per channel; cheap to read.
+  return cached('cp:' + id, 10080, async () => { try { return await plist('UULP' + id.slice(2), 10); } catch (e) { if (e.fatal) throw e; return []; } });
 }
 async function homeFeed(which) {
   if (which.startsWith('q:')) {
-    return cached('q:' + which.slice(2).toLowerCase(), 60, async () => {
-      const j = await yt('search', { part: 'id', type: 'video', q: which.slice(2), maxResults: 30, relevanceLanguage: 'en' });
-      return (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s > 60 || v.live);
+    const q = which.slice(2);
+    return cached('q:' + hsort + ':' + q.toLowerCase(), 180, async () => {
+      const p = { part: 'id', type: 'video', q, maxResults: 30, relevanceLanguage: 'en' };
+      if (hsort === 'recent') p.order = 'date';
+      else { p.order = 'viewCount'; if (hsort === 'popular') p.publishedAfter = daysAgo(30); }
+      const j = await yt('search', p);
+      const v = (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s > 60 || v.live);
+      return hsort === 'recent' ? v : v.sort((a, b) => b.vw - a.vw);
     });
   }
-  if (TOPIC[which]) {
-    return cached('tf:' + which, 180, async () => {
-      const pick = shuffle(TOPIC[which].ch).slice(0, 14);
-      const ids = (await pool(pick, 6, async h => { const id = await toId(h); return id ? (await chVideos(id, 'long', 6)).slice(0, 4) : []; })).flat();
-      return (await details(ids)).filter(v => v.s > 180).sort((a, b) => new Date(b.pub) - new Date(a.pub));
+  if (which === 'explore') {
+    if (!hx.length) return [];
+    return cached('hx:' + hsort + ':' + [...hx].sort().join(','), hsort === 'classics' ? 1440 : 180, async () => {
+      const handles = shuffle([...new Set(CAT.filter(t => hx.includes(t.id)).flatMap(t => t.ch))]).slice(0, 24);
+      const per = hsort === 'recent' ? 3 : 5;
+      const ids = (await pool(handles, 8, async h => {
+        const id = await toId(h); if (!id) return [];
+        return (hsort === 'classics' ? await chPopular(id) : await chVideos(id, 'long', 10)).slice(0, hsort === 'popular' ? 8 : per);
+      })).flat();
+      let v = (await details(ids)).filter(x => x.s > 180 || x.live);
+      if (hsort === 'recent') return v.sort((a, b) => new Date(b.pub) - new Date(a.pub));
+      if (hsort === 'popular') { const fresh = v.filter(x => new Date(x.pub) > new Date(daysAgo(30))); v = fresh.length >= 10 ? fresh : v.filter(x => new Date(x.pub) > new Date(daysAgo(90))); }
+      return v.sort((a, b) => b.vw - a.vw);
     });
   }
   // for you / subs / favs: weighted channel mix
@@ -219,15 +263,15 @@ async function homeFeed(which) {
     if (!chans.length) {
       if (which !== 'foryou') return [];
       const hs = shuffle(CAT.filter(t => on.includes(t.id)).flatMap(t => t.ch)).slice(0, 18);
-      chans = (await pool(hs, 6, toId)).filter(Boolean).map(id => [id, 1]);
+      chans = (await pool(hs, 8, toId)).filter(Boolean).map(id => [id, 1]);
     }
     const weight = Object.fromEntries(chans);
-    const ids = (await pool(chans, 6, async ([id]) => (await chVideos(id, 'long', 8)).slice(0, 5))).flat();
+    const ids = (await pool(chans, 8, async ([id]) => (await chVideos(id, 'long', 8)).slice(0, 5))).flat();
     const vids = (await details(ids)).filter(v => v.s > 180 || v.live);
     const seen = new Set(LS.get('seen', []));
     const score = v => (weight[v.cid] || 1) * 2 - (Date.now() - new Date(v.pub)) / (7 * 864e5) - (seen.has(v.id) ? 4 : 0) + Math.random() * 1.5;
     return vids.map(v => [score(v), v]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
-  });
+  }, true);
 }
 async function renderHome() {
   homeChips();
@@ -238,7 +282,8 @@ async function renderHome() {
     if (tok !== homeTok) return;
     if (!list.length) {
       L.innerHTML = hchip === 'subs' ? emptyHTML('No subscriptions yet', 'Connect your Google account in the You tab to bring in your subscriptions.', '<button class="btn pri" data-go="you">Connect Google</button>')
-        : hchip === 'favs' ? emptyHTML('No favourites yet', 'Star creators in Explore, on Shorts or under any video.', '<button class="btn pri" data-go="explore">Explore creators</button>')
+        : hchip === 'favs' ? emptyHTML('No favourites yet', 'Star creators in Creators, on Shorts or under any video.', '<button class="btn pri" data-go="explore">Find creators</button>')
+        : hchip === 'explore' ? emptyHTML('Pick a topic', 'Switch on at least one topic above.')
         : emptyHTML('Nothing here yet', 'Try another chip or refresh in the You tab.');
       return;
     }
@@ -249,104 +294,290 @@ async function renderHome() {
 
 /* ================= SHORTS ================= */
 const feedEl = $('#feed');
-let feed = [], rendered = 0, cur = -1, player = null, shortTok = 0, shortsLoaded = false;
+let feed = [], rendered = 0, cur = -1, shortTok = 0, shortsLoaded = false, player = null;
+const players = new Map();   // slide index -> { p: YT.Player, ready, slot }
 const ytReady = new Promise(r => { window.onYouTubeIframeAPIReady = r; });
 { const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.append(s); }
 const io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) activate(+e.target.dataset.i); }, { root: feedEl, threshold: 0.6 });
-
+const num = n => { n = +n; if (!n && n !== 0) return ''; return n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace('.0', '') + 'K' : String(n); };
+const IC = {
+  like: '<svg viewBox="0 0 24 24"><path d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zm0 0l4-8a2.5 2.5 0 0 1 2.5 2.5V9h5.2a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.5 20H7"/></svg>',
+  dislike: '<svg viewBox="0 0 24 24"><path d="M17 13V4h3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1zm0 0l-4 8a2.5 2.5 0 0 1-2.5-2.5V15H5.3a2 2 0 0 1-2-2.3l1.2-7A2 2 0 0 1 6.5 4H17"/></svg>',
+  comments: '<svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M14 5l7 7-7 7v-4c-6 0-9 2-11 5 1-6 4-10 11-11z"/></svg>',
+  fav: '<svg viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
+  nope: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>'
+};
 function shortPool(m) {
   if (m === 'fav') return Object.keys(favs);
   const topics = m === 'funny' ? CAT.filter(t => t.kind === 'funny') : CAT.filter(t => t.kind === 'smart' && on.includes(t.id));
   return [...new Set(topics.flatMap(t => t.ch))];
 }
+// Smart: creators that appear in your watch history get picked (and ranked) more often.
+async function weightedPick(handles, n) {
+  const hist = LS.get('hist', null);
+  if (!hist) return { ids: (await pool(shuffle(handles).slice(0, n), 8, toId)).filter(Boolean), weight: {} };
+  const hc = new Map(hist.top.map(c => [c.id, c.n]));
+  const ids = await pool(handles, 8, toId);
+  const items = handles.map((h, i) => ({ id: ids[i], w: 1 + (hc.has(ids[i]) ? 3 + Math.log(1 + hc.get(ids[i])) : 0) })).filter(x => x.id && !hidden[x.id]);
+  const weight = {}; items.forEach(x => { if (x.w > 1) weight[x.id] = 2.5; });
+  const out = [];
+  while (out.length < n && items.length) {
+    let r = Math.random() * items.reduce((s, x) => s + x.w, 0), k = 0;
+    while ((r -= items[k].w) > 0 && k < items.length - 1) k++;
+    out.push(items.splice(k, 1)[0].id);
+  }
+  return { ids: out, weight };
+}
 async function loadShorts(m) {
-  return cached('sh:' + m, m === 'default' ? 240 : 150, async () => {
-    let ids;
+  return cached('sh:' + m, m === 'default' ? 90 : 150, async () => {
+    let ids = [], weight = {};
     if (m === 'default') {
-      const after = new Date(Date.now() - 7 * 864e5).toISOString();
-      const j = await yt('search', { part: 'id', type: 'video', videoDuration: 'short', q: '#shorts', order: 'viewCount', publishedAfter: after, regionCode: 'GB', relevanceLanguage: 'en', maxResults: 50 });
-      ids = (j.items || []).map(i => i.id.videoId);
+      // Your own Shorts world: most-watched channels (history), subscriptions and favourites; topped up with trending.
+      const subs = LS.get('subs', []), hist = LS.get('hist', null);
+      const w = new Map(); const add = (id, x) => { if (id && !hidden[id]) w.set(id, Math.max(w.get(id) || 0, x)); };
+      (hist?.top || []).slice(0, 20).forEach((c, i) => add(c.id, 3 - i * 0.08));
+      shuffle(subs).slice(0, 25).forEach(s => add(s.id, 2));
+      shuffle(Object.keys(favs)).slice(0, 10).forEach(id => add(id, 2.5));
+      const chans = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
+      weight = Object.fromEntries(chans);
+      if (chans.length) ids = (await pool(chans, 8, ([id]) => chVideos(id, 'short', 12))).flat();
+      if (ids.length < 40) {
+        const j = await yt('search', { part: 'id', type: 'video', videoDuration: 'short', q: '#shorts', order: 'viewCount', publishedAfter: daysAgo(7), regionCode: 'GB', relevanceLanguage: 'en', maxResults: 50 });
+        ids = ids.concat((j.items || []).map(i => i.id.videoId));
+      }
+    } else if (m === 'smart') {
+      const r = await weightedPick(shortPool(m), 26); weight = r.weight;
+      ids = (await pool(r.ids, 8, id => chVideos(id, 'short', 15))).flat();
     } else {
       const pick = shuffle(shortPool(m)).slice(0, 26);
-      ids = (await pool(pick, 6, async x => { const id = await toId(x); return id ? chVideos(id, 'short', 15) : []; })).flat();
+      ids = (await pool(pick, 8, async x => { const id = await toId(x); return id && !hidden[id] ? chVideos(id, 'short', 15) : []; })).flat();
     }
-    return (await details(ids)).filter(v => v.s > 0 && v.s <= 180);
-  });
+    const vids = (await details(ids)).filter(v => v.s > 0 && v.s <= 180);
+    vids.forEach(v => { v.w = weight[v.cid] || 1; });
+    return vids;
+  }, true);
 }
 function orderShorts(list) {
   const seen = new Set(LS.get('seen', []));
-  const sc = v => (seen.has(v.id) ? 0 : 10) + Math.max(0, 3 - (Date.now() - new Date(v.pub)) / (30 * 864e5)) + Math.random() * 4;
-  return list.map(v => [sc(v), v]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+  const sc = v => (seen.has(v.id) ? 0 : 10) + (v.w || 1) * 1.5 + Math.max(0, 3 - (Date.now() - new Date(v.pub)) / (30 * 864e5)) + Math.random() * 4;
+  return list.filter(v => !hidden[v.cid]).map(v => [sc(v), v]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
 }
 function markSeen(id) { const s = LS.get('seen', []); if (!s.includes(id)) { s.push(id); LS.set('seen', s.slice(-5000)); } }
-function today() { const d = new Date().toDateString(); const c = LS.get('day', null); return c && c.d === d ? c : { d, n: 0 }; }
+function today() { const d = new Date().toDateString(); const c = LS.get('day', null); return c && c.d === d ? c : { d, n: 0, def: 0 }; }
+const isSub = id => LS.get('subs', []).some(s => s.id === id);
+function actsHTML(v) {
+  const r = RATING[v.id];
+  return `<div class="acts">
+    <button data-act="like" class="${r === 'like' ? 'on' : ''}" aria-label="Like">${IC.like}<span>${num(v.lk) || 'Like'}</span></button>
+    <button data-act="dislike" class="${r === 'dislike' ? 'on' : ''}" aria-label="Dislike">${IC.dislike}<span>Dislike</span></button>
+    <button data-act="comments" aria-label="Comments">${IC.comments}<span>${num(v.cm) || '0'}</span></button>
+    <button data-act="share" aria-label="Share">${IC.share}<span>Share</span></button>
+    <button data-act="fav" class="${isFav(v.cid) ? 'on' : ''}" data-favch="${esc(v.cid)}" aria-label="Favourite creator">${IC.fav}<span>Fav</span></button>
+    <button data-act="nope" aria-label="Not for me">${IC.nope}<span>Not for me</span></button>
+  </div>`;
+}
 function slideHTML(v, i) {
-  return `<div class="slide" data-i="${i}">
+  return `<div class="slide ${hidden[v.cid] ? 'gone' : ''}" data-i="${i}" data-cid="${esc(v.cid)}">
     <div class="ph" style="background-image:url('${esc(v.th)}')"></div>
-    <div class="pl"><img src="${esc(v.th)}" alt="" loading="lazy"></div>
-    <div class="info">${avHTML(v.cid, v.ch)}<div><b>${esc(v.t)}</b><span>${esc(v.ch)} · ${views(v.vw)}</span><a href="https://youtube.com/shorts/${esc(v.id)}" target="_blank" rel="noopener">Open ↗</a></div></div>
+    <div class="col">
+      <div class="pl"><img src="${esc(v.th)}" alt="" loading="lazy"></div>
+      <div class="tap" data-tap></div>
+      <div class="pind" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
+      <div class="info">
+        <div class="chrow"><button class="chb" data-ch="${esc(v.cid)}">${avHTML(v.cid, v.ch)}<b>${esc(v.ch)}</b></button>
+          <button class="subb ${isSub(v.cid) ? 'done' : ''}" data-act="sub">${isSub(v.cid) ? 'Subscribed' : 'Subscribe'}</button></div>
+        <p class="ttl">${esc(v.t)}</p>
+      </div>
+      ${actsHTML(v)}
+      <div class="prog"><i></i></div>
+    </div>
   </div>`;
 }
 function renderMore() {
-  const next = feed.slice(rendered, rendered + 12);
+  // drop creators marked "Not for me" from what hasn't been drawn yet
+  feed = feed.slice(0, rendered).concat(feed.slice(rendered).filter(v => !hidden[v.cid]));
+  const next = feed.slice(rendered, rendered + 10);
   if (!next.length) return;
   feedEl.insertAdjacentHTML('beforeend', next.map((v, k) => slideHTML(v, rendered + k)).join(''));
   $$('#feed .slide').slice(rendered).forEach(el => io.observe(el));
   rendered += next.length;
 }
 const smsg = h => { feedEl.innerHTML = `<div class="smsg"><div>${h}</div></div>`; };
+function killPlayers() { for (const r of players.values()) try { r.p.destroy(); } catch {} players.clear(); player = null; }
 async function showMode(m) {
   mode = m; LS.set('mode', m); shortsLoaded = true;
   $$('.modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
-  stopPlayer(); cur = -1; rendered = 0; feed = []; syncShortStar();
+  killPlayers(); cur = -1; rendered = 0; feed = [];
   const tok = ++shortTok;
-  if (m === 'fav' && !Object.keys(favs).length) return smsg(emptyHTML('No favourite creators yet', 'Tap the star on any Short, video or creator in Explore. This feed then plays only their Shorts.', '<button class="btn pri" data-go="explore">Pick creators</button>'));
-  smsg('<div class="spin"></div>Loading ' + ({ default: 'Default', funny: 'Funny', smart: 'Smart', fav: 'favourite' }[m]) + ' Shorts…');
+  if (m === 'fav' && !Object.keys(favs).length) return smsg(emptyHTML('No favourite creators yet', 'Tap the star on any Short, or star creators in the Creators tab. This feed then plays only their Shorts.', '<button class="btn pri" data-go="explore">Pick creators</button>'));
+  smsg('<div class="spin"></div>Loading ' + ({ default: 'your', funny: 'Funny', smart: 'Smart', fav: 'favourite' }[m]) + ' Shorts…');
   try {
     const list = await loadShorts(m);
     if (tok !== shortTok) return;
     feed = orderShorts(remember(list));
-    if (!feed.length) return smsg(emptyHTML('No Shorts found', m === 'smart' ? 'Turn on more topics in Explore.' : 'Try another mode or refresh in the You tab.'));
+    if (!feed.length) return smsg(emptyHTML('No Shorts found', m === 'smart' ? 'Turn on more topics in Creators.' : 'Try another mode or refresh in the You tab.'));
     feedEl.innerHTML = ''; feedEl.scrollTop = 0;
     renderMore();
-    fillAvatars(feed.slice(0, 80).map(v => v.cid)).then(() => { if (tok === shortTok) $$('#feed .slide').forEach(s => { const v = feed[+s.dataset.i]; if (v && AV[v.cid]) s.querySelector('.info .av').outerHTML = avHTML(v.cid, v.ch); }); }).catch(() => {});
+    if (m === 'default' && !LS.get('subs', []).length && !LS.get('hist', null)) toast('Default is mostly trending for now. Connect Google or import your history in You to make it yours.');
+    fillAvatars(feed.slice(0, 80).map(v => v.cid)).then(() => { if (tok === shortTok) $$('#feed .slide').forEach(s => { const v = feed[+s.dataset.i]; const a = s.querySelector('.chb .av'); if (v && a && AV[v.cid]) a.outerHTML = avHTML(v.cid, v.ch); }); }).catch(() => {});
+    // warm the other modes in the background so switching is instant
+    setTimeout(() => ['smart', 'funny', 'default'].filter(x => x !== m).forEach(x => loadShorts(x).catch(() => {})), 4000);
   } catch (e) { if (tok === shortTok) smsg(errHTML(e)); }
 }
-function stopPlayer() { if (player) { try { player.destroy(); } catch {} player = null; } }
-function syncShortStar() { const v = feed[cur]; $('#sstar').classList.toggle('on', !!(v && isFav(v.cid))); }
+const slotOf = i => feedEl.querySelector(`.slide[data-i="${i}"]`);
+function makePlayer(i) {
+  if (players.has(i) || !window.YT?.Player) return;
+  const v = feed[i], slide = slotOf(i);
+  if (!v || !slide || slide.classList.contains('gone')) return;
+  const pl = slide.querySelector('.pl');
+  pl.insertAdjacentHTML('beforeend', '<div class="yt"></div>');
+  const rec = { ready: false, slide, p: null };
+  rec.p = new YT.Player(pl.querySelector('.yt'), {
+    videoId: v.id, width: '100%', height: '100%',
+    playerVars: { autoplay: 0, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, loop: 1, playlist: v.id, rel: 0, modestbranding: 1, cc_load_policy: 0 },
+    events: {
+      onReady: e => { rec.ready = true; if (players.get(cur) === rec) startRec(rec); else { try { e.target.mute(); e.target.playVideo(); } catch {} } },   // non-current: play muted briefly to buffer
+      onStateChange: e => {
+        if (e.data === 1) { slide.classList.add('playing'); if (players.get(cur) !== rec) { try { e.target.pauseVideo(); e.target.seekTo(0, true); } catch {} } }
+      }
+    }
+  });
+  players.set(i, rec);
+}
+function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); rec.p.seekTo(0, true); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
 async function activate(i) {
   if (i === cur) return;
   cur = i;
   const v = feed[i]; if (!v) return;
-  syncShortStar();
-  if (i >= rendered - 3) renderMore();
+  if (i >= rendered - 5) renderMore();
   markSeen(v.id);
-  const c = today(); c.n++; LS.set('day', c);
-  if (limit > 0 && c.n >= limit && (c.n - limit) % 20 === 0) showBreak(c.n);
+  syncRating(v);
   await ytReady;
   if (cur !== i || view !== 'shorts') return;
-  stopPlayer();
-  $$('#feed .pl').forEach(pl => { if (!pl.querySelector('img')) { const s = feed[+pl.parentElement.dataset.i]; pl.innerHTML = s ? `<img src="${esc(s.th)}" alt="">` : ''; } });
-  const slot = feedEl.querySelector(`.slide[data-i="${i}"] .pl`);
-  if (!slot) return;
-  slot.innerHTML = '<div></div>';
-  player = new YT.Player(slot.firstChild, {
-    videoId: v.id, width: '100%', height: '100%',
-    playerVars: { autoplay: 1, mute: sound ? 0 : 1, playsinline: 1, loop: 1, playlist: v.id, rel: 0, modestbranding: 1 },
-    events: { onReady: e => { try { sound ? e.target.unMute() : e.target.mute(); e.target.playVideo(); } catch {} } }
-  });
+  for (const [k, r] of [...players]) {
+    if (k < i - 1 || k > i + 4) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('playing'); }
+    else if (k !== i) try { r.p.pauseVideo(); } catch {}
+  }
+  makePlayer(i);
+  const rec = players.get(i);
+  if (rec) { player = rec.p; if (rec.ready) startRec(rec); }
+  for (let k = i + 1; k <= i + 3; k++) makePlayer(k);   // preload the next 3
 }
-function go(d) { const n = Math.max(0, Math.min(feed.length - 1, (cur < 0 ? 0 : cur) + d)); feedEl.querySelector(`.slide[data-i="${n}"]`)?.scrollIntoView({ behavior: 'smooth' }); }
+function go(d) {
+  let n = (cur < 0 ? 0 : cur) + d;
+  while (feed[n] && hidden[feed[n].cid]) n += d;
+  n = Math.max(0, Math.min(rendered - 1, n));
+  slotOf(n)?.scrollIntoView({ behavior: 'smooth' });
+}
+function togglePlay() {
+  const rec = players.get(cur); if (!rec) return;
+  try { if (rec.p.getPlayerState() === 1) { rec.p.pauseVideo(); rec.slide.classList.add('paused'); } else { rec.p.playVideo(); rec.slide.classList.remove('paused'); } } catch {}
+}
 function drawSound() {
   $('#snd').innerHTML = sound
     ? '<svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>'
     : '<svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>';
 }
-function showBreak(n) {
-  $('#brkP').textContent = `That's ${n} Shorts today. ` + (mode === 'smart' ? 'Fancy one proper video instead?' : 'Want the ones that actually teach you something?');
-  $('#brkSmart').textContent = mode === 'smart' ? 'Go to Home' : 'Switch to Smart';
+// progress bar + Default-mode time tracking
+setInterval(() => {
+  const rec = players.get(cur);
+  if (rec && view === 'shorts') { try { const d = rec.p.getDuration(), t = rec.p.getCurrentTime(); if (d) rec.slide.querySelector('.prog i').style.width = (t / d * 100) + '%'; } catch {} }
+}, 250);
+setInterval(() => {
+  if (view !== 'shorts' || mode !== 'default' || document.hidden || $('#sheet').classList.contains('on') || $('#brk').classList.contains('on') || $('#cs').classList.contains('on')) return;
+  const c = today(); c.def = (c.def || 0) + 1; LS.set('day', c);
+  if (defMin > 0 && c.def >= defMin * 60 && (c.def - defMin * 60) % 600 === 0) showBreak(Math.round(c.def / 60));
+}, 1000);
+function showBreak(min) {
+  $('#brkP').textContent = `You've spent ${min} minutes on Default Shorts today. Smart and Funny don't count towards this.`;
   $('#brk').classList.add('on');
   try { player?.pauseVideo(); } catch {}
+}
+
+/* ---- actions: like, dislike, comments, subscribe, share, favourite, not for me ---- */
+let afterAuth = null;
+function needAuth(then) {
+  if (token && tokenExp > Date.now() && /force-ssl/.test(tokenScope)) return then();
+  afterAuth = then; connectGoogle(true);
+}
+async function syncRating(v) {
+  if (!(token && tokenExp > Date.now() && /force-ssl/.test(tokenScope))) return;
+  try { const j = await ytWrite('GET', 'videos/getRating', { id: v.id }); const r = j.items?.[0]?.rating; if (r) { if (r === 'none') delete RATING[v.id]; else RATING[v.id] = r; LS.set('rate', RATING); paintActs(v); } } catch {}
+}
+function paintActs(v) {
+  const s = $$('#feed .slide').find(x => feed[+x.dataset.i]?.id === v.id); if (!s) return;
+  s.querySelector('.acts').outerHTML = actsHTML(v);
+}
+function rate(v, want) {
+  needAuth(async () => {
+    const before = RATING[v.id] || 'none', next = before === want ? 'none' : want;
+    try {
+      await ytWrite('POST', 'videos/rate', { id: v.id, rating: next });
+      if (v.lk != null) v.lk = +v.lk + (next === 'like' ? 1 : 0) - (before === 'like' ? 1 : 0);
+      if (next === 'none') delete RATING[v.id]; else RATING[v.id] = next;
+      LS.set('rate', RATING); paintActs(v);
+      toast(next === 'like' ? 'Liked on YouTube' : next === 'dislike' ? 'Disliked on YouTube' : 'Rating removed');
+    } catch (e) { toast(e.message); }
+  });
+}
+function subscribe(v) {
+  if (isSub(v.cid)) return toast('Already subscribed');
+  needAuth(async () => {
+    try {
+      await ytWrite('POST', 'subscriptions', { part: 'snippet' }, { snippet: { resourceId: { kind: 'youtube#channel', channelId: v.cid } } });
+      const subs = LS.get('subs', []); subs.push({ id: v.cid, title: v.ch }); LS.set('subs', subs);
+      $$(`#feed .slide[data-cid="${CSS.escape(v.cid)}"] .subb`).forEach(b => { b.textContent = 'Subscribed'; b.classList.add('done'); });
+      toast('Subscribed to ' + v.ch);
+    } catch (e) { toast(e.message); }
+  });
+}
+async function share(v) {
+  const url = 'https://youtube.com/shorts/' + v.id;
+  try { if (navigator.share) await navigator.share({ title: v.t, url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch {}
+}
+function notForMe(v) {
+  hidden[v.cid] = { title: v.ch }; LS.set('hidden', hidden); LS.delPrefix('c:sh:');
+  $$(`#feed .slide[data-cid="${CSS.escape(v.cid)}"]`).forEach(s => { if (+s.dataset.i !== cur) s.classList.add('gone'); });
+  toast(`You won't see ${v.ch} again. Undo in You → Hidden creators.`);
+  go(1);
+}
+let csVid = null;
+async function openComments(v) {
+  csVid = v;
+  $('#cs').classList.add('on');
+  $('#csh').textContent = 'Comments' + (v.cm ? ' · ' + num(v.cm) : '');
+  $('#csl').innerHTML = '<div class="spin" style="margin:30px auto"></div>';
+  try {
+    const j = await yt('commentThreads', { part: 'snippet', videoId: v.id, maxResults: 40, order: 'relevance', textFormat: 'plainText' });
+    if (csVid !== v) return;
+    const items = (j.items || []).map(t => t.snippet.topLevelComment.snippet);
+    $('#csl').innerHTML = items.length ? items.map(commentHTML).join('') : '<p class="empty">No comments yet.</p>';
+  } catch (e) { if (csVid === v) $('#csl').innerHTML = `<p class="empty">${e.reason === 'commentsDisabled' ? 'Comments are turned off for this Short.' : esc(e.message)}</p>`; }
+}
+const commentHTML = c => `<div class="cm"><span class="av">${c.authorProfileImageUrl ? `<img src="${esc(c.authorProfileImageUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
+  <div><b>${esc(c.authorDisplayName)}</b> <span class="cmt">${ago(c.publishedAt)}</span><p>${esc(c.textDisplay || c.textOriginal)}</p>${+c.likeCount ? `<span class="cmt">${IC.like} ${num(c.likeCount)}</span>` : ''}</div></div>`;
+function postComment() {
+  const text = $('#csi').value.trim(), v = csVid; if (!text || !v) return;
+  needAuth(async () => {
+    try {
+      const j = await ytWrite('POST', 'commentThreads', { part: 'snippet' }, { snippet: { videoId: v.id, topLevelComment: { snippet: { textOriginal: text } } } });
+      $('#csi').value = '';
+      const c = j.snippet?.topLevelComment?.snippet || { authorDisplayName: 'You', textOriginal: text, publishedAt: new Date().toISOString() };
+      $('#csl').insertAdjacentHTML('afterbegin', commentHTML(c));
+      toast('Comment posted');
+    } catch (e) { toast(e.message); }
+  });
+}
+function closeComments() { $('#cs').classList.remove('on'); csVid = null; }
+function shortAction(act, v) {
+  if (act === 'like') return rate(v, 'like');
+  if (act === 'dislike') return rate(v, 'dislike');
+  if (act === 'comments') return openComments(v);
+  if (act === 'share') return share(v);
+  if (act === 'fav') { toggleFav(v.cid); return paintActs(v); }
+  if (act === 'nope') return notForMe(v);
+  if (act === 'sub') return subscribe(v);
 }
 
 /* ================= EXPLORE ================= */
@@ -359,7 +590,7 @@ function tileHTML(t) {
 function renderExplore() {
   exTopic = null;
   const nOn = on.length, nFav = Object.keys(favs).length;
-  $('#explore').innerHTML = `<div class="pad"><h1>Explore</h1><p class="lead">Switch on the topics that feed your Smart Shorts (${nOn} on). Tap a topic to see its creators and star favourites (${nFav} starred).</p></div><div class="tiles">${CAT.map(tileHTML).join('')}</div>`;
+  $('#explore').innerHTML = `<div class="pad"><h1>Creators</h1><p class="lead">Switch on the topics that feed your Smart Shorts (${nOn} on). Tap a topic to see its creators and star favourites (${nFav} starred).</p></div><div class="tiles">${CAT.map(tileHTML).join('')}</div>`;
 }
 async function openTopic(id) {
   const t = TOPIC[id]; if (!t) return;
@@ -391,6 +622,7 @@ function openSheet(html) {
   $('#sbody').innerHTML = html; $('#sbody').scrollTop = 0;
   if (!$('#sheet').classList.contains('on')) { $('#sheet').classList.add('on'); history.pushState({ sheet: 1 }, ''); }
   try { player?.pauseVideo(); } catch {}
+  closeComments();
 }
 function hideSheet() { $('#sheet').classList.remove('on'); $('#sbody').innerHTML = ''; if (view === 'shorts') try { player?.playVideo(); } catch {} }
 function openVideo(v) {
@@ -415,20 +647,27 @@ function loadGis() {
   if (!clientId || window.google?.accounts?.oauth2 || $('#gis')) return;
   const s = document.createElement('script'); s.id = 'gis'; s.src = 'https://accounts.google.com/gsi/client'; s.async = true; document.head.append(s);
 }
-function connectGoogle() {
-  if (!clientId) return toast('Paste your OAuth Client ID first');
+// One Google permission covers reading subscriptions and liking / commenting / subscribing.
+const SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+let tokenClient = null;
+function connectGoogle(forAction) {
+  if (!clientId) return toast('Google sign-in isn\'t set up');
   if (!window.google?.accounts?.oauth2) { loadGis(); return toast('Google sign-in is loading. Tap again in a second.'); }
-  const tc = google.accounts.oauth2.initTokenClient({
-    client_id: clientId, scope: 'https://www.googleapis.com/auth/youtube.readonly',
+  tokenClient = tokenClient || google.accounts.oauth2.initTokenClient({
+    client_id: clientId, scope: SCOPE,
     callback: async r => {
+      const then = afterAuth; afterAuth = null;
       if (r.error || !r.access_token) return toast('Google sign-in was cancelled');
-      token = r.access_token; tokenExp = Date.now() + ((+r.expires_in || 3600) - 60) * 1000;
-      try { sessionStorage.setItem('bf:tok', JSON.stringify({ v: token, exp: tokenExp })); } catch {}
+      if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)) return toast('Please tick the YouTube permission so likes and comments work');
+      token = r.access_token; tokenScope = r.scope || SCOPE; tokenExp = Date.now() + ((+r.expires_in || 3600) - 60) * 1000;
+      try { sessionStorage.setItem('bf:tok', JSON.stringify({ v: token, exp: tokenExp, sc: tokenScope })); } catch {}
+      if (then) return then();
       await importSubs();
     },
-    error_callback: () => toast('Google sign-in window was closed or blocked')
+    error_callback: () => { afterAuth = null; toast('Google sign-in window was closed or blocked'); }
   });
-  tc.requestAccessToken();
+  if (!forAction) afterAuth = null;
+  tokenClient.requestAccessToken({ prompt: LS.get('subs', []).length ? '' : 'consent' });
 }
 async function importSubs() {
   toast('Importing your subscriptions…');
@@ -483,8 +722,8 @@ function renderYou() {
     <div class="row"><button class="btn pri" id="kSave">Save key</button></div>
   </div>
   <div class="box">
-    <h2>2. Your subscriptions <span class="pill ${subs.length ? 'ok' : ''}">${subs.length ? subs.length + ' imported' : 'Not connected'}</span></h2>
-    <p>Sign in with Google so your subscriptions shape Home. Needs an OAuth Client ID from the same Google Cloud project.</p>
+    <h2>2. Google account <span class="pill ${subs.length ? 'ok' : ''}">${subs.length ? subs.length + ' subscriptions' : 'Not connected'}</span></h2>
+    <p>Brings in your subscriptions (for Home and Default Shorts) and lets you like, dislike, comment and subscribe from Shorts. Google will warn that the app isn't verified: it's your own app, so choose Advanced → Continue.</p>
     <label for="cIn">OAuth Client ID</label><input id="cIn" type="text" value="${esc(clientId)}" placeholder="1234…apps.googleusercontent.com" autocomplete="off" spellcheck="false">
     <div class="row"><button class="btn" id="cSave">Save ID</button><button class="btn pri" id="gCon">${subs.length ? 'Re-sync subscriptions' : 'Connect Google'}</button></div>
   </div>
@@ -504,61 +743,91 @@ function renderYou() {
   </div>
   <div class="box">
     <h2>Brain check</h2>
-    <p>After this many Shorts in a day you get a nudge. 0 turns it off. Today: ${today().n}.</p>
-    <label for="lIn">Shorts per day</label><input id="lIn" type="number" min="0" inputmode="numeric" value="${limit}">
-    <div class="row"><button class="btn" id="lSave">Save</button><button class="btn" id="refresh">Refresh all feeds</button></div>
+    <p>Minutes of <b>Default</b> Shorts per day before you get a nudge to switch to Smart (then again every 10 minutes). Smart and Funny are never limited. 0 turns it off. Today on Default: ${Math.round((today().def || 0) / 60)} min.</p>
+    <label for="dIn">Default Shorts minutes per day</label><input id="dIn" type="number" min="0" inputmode="numeric" value="${defMin}">
+    <div class="row"><button class="btn" id="dSave">Save</button><button class="btn" id="refresh">Refresh all feeds</button></div>
+  </div>
+  <div class="box">
+    <h2>Hidden creators <span class="pill">${Object.keys(hidden).length}</span></h2>
+    <p>Creators you marked "Not for me" on Shorts. They never appear in your Shorts again.</p>
+    ${Object.keys(hidden).length ? `<div class="crs" style="padding:0">${Object.entries(hidden).map(([id, h]) => `<div class="cr"><button class="crm" data-ch="${esc(id)}">${avHTML(id, h.title)}<div><b>${esc(h.title || NAMES[id] || id)}</b></div></button><button class="btn" data-unhide="${esc(id)}">Unhide</button></div>`).join('')}</div>` : ''}
   </div>`;
 }
-
 /* ================= navigation ================= */
 let view = 'home';
 function setView(v) {
   view = v;
   $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $$('.view').forEach(s => s.classList.toggle('on', s.id === v));
-  if (v === 'shorts') { if (!shortsLoaded) showMode(mode); else try { player?.playVideo(); } catch {} }
-  else try { player?.pauseVideo(); } catch {}
+  if (v === 'shorts') { if (!shortsLoaded) showMode(mode); else { const r = players.get(cur); if (r && !r.slide.classList.contains('paused')) try { r.p.playVideo(); } catch {} } }
+  else { try { player?.pauseVideo(); } catch {} closeComments(); }
   if (v === 'explore' && !exTopic) renderExplore();
   if (v === 'you') renderYou();
 }
 
 /* ================= events ================= */
 document.querySelector('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
-$('.modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b && (b.dataset.m !== mode || !feed.length)) showMode(b.dataset.m); });
+$('.modes').addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b && (b.dataset.m !== mode || !feed.length)) showMode(b.dataset.m); });
 $('#snd').onclick = () => { sound = !sound; LS.set('sound', sound); drawSound(); try { sound ? player?.unMute() : player?.mute(); } catch {} };
 $('#up').onclick = () => go(-1);
 $('#dn').onclick = () => go(1);
-$('#sstar').onclick = () => { const v = feed[cur]; if (v) toggleFav(v.cid); };
 $('#brkGo').onclick = () => { $('#brk').classList.remove('on'); try { player?.playVideo(); } catch {} };
-$('#brkSmart').onclick = () => { $('#brk').classList.remove('on'); if (mode === 'smart') setView('home'); else showMode('smart'); };
+$('#brkSmart').onclick = () => { $('#brk').classList.remove('on'); showMode('smart'); };
+$('#csx').onclick = closeComments;
+$('#csf').addEventListener('submit', e => { e.preventDefault(); postComment(); });
 $('#hchips').addEventListener('click', e => { const b = e.target.closest('[data-h]'); if (!b) return; hchip = b.dataset.h; LS.set('hchip', hchip.startsWith('q:') ? 'foryou' : hchip); renderHome(); $('#home').scrollTop = 0; });
+$('#hbar').addEventListener('click', e => {
+  const t = e.target.closest('[data-hx]');
+  if (t) { const id = t.dataset.hx; hx = hx.includes(id) ? hx.filter(x => x !== id) : [...hx, id]; LS.set('hx', hx); return renderHome(); }
+  const s = e.target.closest('[data-hs]');
+  if (s) { hsort = s.dataset.hs; LS.set('hsort', hsort); renderHome(); }
+});
 $('#sf').addEventListener('submit', e => { e.preventDefault(); const q = $('#sq').value.trim(); if (!q) return; $('#sq').blur(); hchip = 'q:' + q; renderHome(); $('#home').scrollTop = 0; });
 $('#sback').onclick = () => history.back();
 window.addEventListener('popstate', () => { if ($('#sheet').classList.contains('on')) hideSheet(); });
+// Shorts: tap to pause, double-tap to like, buttons in the action column
+let lastTap = 0, tapTimer = null;
+feedEl.addEventListener('click', e => {
+  const slide = e.target.closest('.slide'); if (!slide) return;
+  const v = feed[+slide.dataset.i]; if (!v) return;
+  const a = e.target.closest('[data-act]');
+  if (a) { e.stopPropagation(); return shortAction(a.dataset.act, v); }
+  if (e.target.closest('[data-tap]')) {
+    const now = Date.now();
+    if (now - lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; if (RATING[v.id] !== 'like') rate(v, 'like'); return; }
+    lastTap = now; tapTimer = setTimeout(togglePlay, 300);
+  }
+});
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
-  if (e.key === 'Escape' && $('#sheet').classList.contains('on')) history.back();
+  if (e.key === 'Escape') { if ($('#cs').classList.contains('on')) return closeComments(); if ($('#sheet').classList.contains('on')) return history.back(); }
   if (view !== 'shorts' || $('#sheet').classList.contains('on')) return;
+  const v = feed[cur];
   if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); go(1); }
   if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); go(-1); }
+  if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   if (e.key === 'm') $('#snd').click();
-  if (e.key === 'f') $('#sstar').click();
+  if (v && e.key === 'f') shortAction('fav', v);
+  if (v && e.key === 'l') shortAction('like', v);
+  if (v && e.key === 'c') shortAction('comments', v);
 });
-// one delegated handler for cards, creators, stars, topic toggles and shortcuts
+// one delegated handler for cards, creators, stars, topic toggles and settings
 document.addEventListener('click', e => {
   const t = e.target;
+  if (t.closest('#feed [data-act]')) return;
   const star = t.closest('[data-star]'); if (star) { e.stopPropagation(); return toggleFav(star.dataset.star); }
   const tog = t.closest('[data-tog]'); if (tog) return toggleTopic(tog.dataset.tog);
   const card = t.closest('[data-v]'); if (card && !card.closest('nav')) { const v = VID.get(card.dataset.v); if (v) return openVideo(v); }
   const ch = t.closest('[data-ch]'); if (ch) return openChannel(ch.dataset.ch);
   const op = t.closest('[data-open]'); if (op) return openTopic(op.dataset.open);
   if (t.closest('[data-back]')) return renderExplore();
-  const hg = t.closest('[data-hgo]'); if (hg) { hchip = hg.dataset.hgo; LS.set('hchip', hchip); setView('home'); renderHome(); return; }
+  const hg = t.closest('[data-hgo]'); if (hg) { hchip = 'explore'; hx = [hg.dataset.hgo]; LS.set('hx', hx); LS.set('hchip', hchip); setView('home'); renderHome(); return; }
   const g = t.closest('[data-go]'); if (g) { if ($('#sheet').classList.contains('on')) history.back(); return setView(g.dataset.go); }
-  if (t.id === 'kSave') { key = $('#kIn').value.trim(); LS.set('key', key); toast(key ? 'Key saved' : 'Key removed'); shortsLoaded = false; renderHome(); renderYou(); }
-  if (t.id === 'cSave') { clientId = $('#cIn').value.trim(); LS.set('cid', clientId); loadGis(); toast('Client ID saved'); }
-  if (t.id === 'gCon') { const v = $('#cIn').value.trim(); if (v !== clientId) { clientId = v; LS.set('cid', v); loadGis(); } if (token && tokenExp > Date.now()) importSubs(); else connectGoogle(); }
-  if (t.id === 'lSave') { limit = Math.max(0, +$('#lIn').value || 0); LS.set('limit', limit); toast('Saved'); }
+  const uh = t.closest('[data-unhide]'); if (uh) { delete hidden[uh.dataset.unhide]; LS.set('hidden', hidden); LS.delPrefix('c:sh:'); shortsLoaded = false; toast('Creator unhidden'); return renderYou(); }
+  if (t.id === 'kSave') { key = $('#kIn').value.trim(); LS.set('key', key); toast(key ? 'Key saved' : 'Using the server key'); shortsLoaded = false; renderHome(); renderYou(); }
+  if (t.id === 'cSave') { clientId = $('#cIn').value.trim(); LS.set('cid', clientId); tokenClient = null; loadGis(); toast('Client ID saved'); }
+  if (t.id === 'gCon') { const v = $('#cIn').value.trim(); if (v && v !== clientId) { clientId = v; LS.set('cid', v); tokenClient = null; loadGis(); } if (token && tokenExp > Date.now() && /force-ssl/.test(tokenScope)) importSubs(); else connectGoogle(); }
+  if (t.id === 'dSave') { defMin = Math.max(0, +$('#dIn').value || 0); LS.set('defMin', defMin); toast('Saved'); }
   if (t.id === 'refresh') { LS.delPrefix('c:'); shortsLoaded = false; toast('Feeds will reload'); renderHome(); }
 });
 document.addEventListener('change', e => { if (e.target.id === 'hIn' && e.target.files[0]) importHistory(e.target.files[0]); });
@@ -566,8 +835,10 @@ document.addEventListener('change', e => { if (e.target.id === 'hIn' && e.target
 /* ================= start ================= */
 drawSound();
 loadGis();
-$$('.modes button').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
+$$('.modes button[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === mode));
 const start = location.hash.slice(1);
 setView(['shorts', 'explore', 'you'].includes(start) ? start : 'home');
 if (view === 'home') renderHome();
+// warm the Shorts feed in the background so the Shorts tab opens fast
+setTimeout(() => { if (view !== 'shorts') loadShorts(mode).catch(() => {}); }, 2500);
 }
