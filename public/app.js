@@ -820,7 +820,19 @@ $('#hbar').addEventListener('click', e => {
 $('#sf').addEventListener('submit', e => { e.preventDefault(); const q = $('#sq').value.trim(); if (!q) return; $('#sq').blur(); hideSugg(); hchip = 'q:' + q; renderHome(); $('#home').scrollTop = 0; });
 // search-as-you-type suggestions (same list YouTube's search box shows)
 const SG_ICON = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>';
-let sgTimer = 0, sgSel = -1;
+let sgTimer = 0, sgSel = -1, sgN = 0;
+// Ask Google's suggestion service straight from the browser (JSONP); fall back to our server.
+function fetchSuggest(q) {
+  return new Promise(resolve => {
+    const cb = '__bfsg' + (++sgN), s = document.createElement('script');
+    const done = list => { clearTimeout(t); delete window[cb]; s.remove(); resolve(list); };
+    const t = setTimeout(async () => { try { const r = await fetch('/suggest?q=' + encodeURIComponent(q)).then(r => r.json()); done(r[1] || []); } catch { done([]); } }, 1500);
+    window[cb] = d => done((d?.[1] || []).map(x => Array.isArray(x) ? x[0] : x).filter(x => typeof x === 'string'));
+    s.src = 'https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=en&oe=utf8&q=' + encodeURIComponent(q) + '&callback=' + cb;
+    s.onerror = () => { clearTimeout(t); delete window[cb]; s.remove(); fetch('/suggest?q=' + encodeURIComponent(q)).then(r => r.json()).then(r => resolve(r[1] || [])).catch(() => resolve([])); };
+    document.head.append(s);
+  });
+}
 const hideSugg = () => { $('#sugg').hidden = true; sgSel = -1; };
 function suggestInto(input, box) {
   input.addEventListener('input', () => {
@@ -828,9 +840,8 @@ function suggestInto(input, box) {
     const q = input.value.trim(); if (!q) { box.hidden = true; return; }
     sgTimer = setTimeout(async () => {
       try {
-        const r = await fetch('/suggest?q=' + encodeURIComponent(q)).then(r => r.json());
+        const list = (await fetchSuggest(q)).slice(0, 8);
         if (input.value.trim() !== q) return;
-        const list = (r[1] || []).slice(0, 8);
         box.innerHTML = list.map(x => `<button type="button" data-sg="${esc(x)}">${SG_ICON}<span>${esc(x)}</span></button>`).join('');
         box.hidden = !list.length; sgSel = -1;
       } catch {}
