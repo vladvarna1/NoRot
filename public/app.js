@@ -494,7 +494,7 @@ function makePlayer(i) {
   });
   players.set(i, rec);
 }
-function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); rec.p.seekTo(0, true); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
+function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); if ((rec.p.getCurrentTime?.() || 0) > 1) rec.p.seekTo(0, true); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
 async function activate(i) {
   if (i === cur) return;
   cur = i;
