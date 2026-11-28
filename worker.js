@@ -116,8 +116,11 @@ function pickPrompt({ topic, level, lessons }) {
 `Course topic: ${clip(topic, 200)} (learner level: ${clip(level, 40)})
 
 For each lesson pick the single best video from its candidates.
-Prefer: accurate, explanatory teaching from credible sources (universities, established educators, experts, reputable publishers); clear structure; good like-to-view ratio; suitable length and level.
-Reject: clickbait, reactions, hype, get-rich-quick, conspiracy, misleading or outdated content, off-topic videos, very low quality.
+The video MUST be in English and MUST match the lesson's goal at the learner's level.
+Strongly prefer established educators and institutions: TED-Ed, Khan Academy, CrashCourse, Kurzgesagt, Veritasium, 3Blue1Brown, universities (MIT, Stanford, Harvard, Yale...), major publishers and institutions (The Economist, BBC, Vox, Investopedia, Schwab, Vanguard, government agencies), and recognised domain experts.
+Prefer clear explanatory teaching, a good like-to-view ratio and a sensible length.
+Reject: non-English or bilingual videos, clickbait, reactions, hype, get-rich-quick or trading-strategy content for beginner investing lessons, personal-brand influencers when an institution covers it, conspiracy, misleading or outdated content, off-topic videos.
+Confidence: "high" ONLY for an established educator/institution whose video clearly matches the lesson; "medium" for a solid but less established source; "low" if it is merely the best of weak options.
 If one outstanding video thoroughly covers several lessons, you may pick that same video id for each of those lessons.
 If no candidate is good enough, use null.
 

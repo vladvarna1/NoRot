@@ -697,6 +697,15 @@ async function aiCall(task, body) {
   if (!r.ok || j.error) throw new Error(j.error || 'The AI did not answer. Try again.');
   return j;
 }
+// drop videos that are clearly not in English (other-language words in the title, or mostly non-Latin text)
+const NON_EN = /\b(hindi|urdu|tamil|telugu|bangla|bengali|marathi|kannada|malayalam|gujarati|punjabi|español|espanol|portugu[eê]s|fran[cç]ais|deutsch|italiano|türkçe|bahasa|tagalog|arabic|русск)/i;
+function looksEnglish(v) {
+  const t = v.t + ' ' + v.d.slice(0, 120);
+  if (NON_EN.test(t)) return false;
+  const letters = t.replace(/[^\p{L}]/gu, '');
+  const latin = letters.replace(/[^A-Za-z\u00C0-\u024F]/g, '');
+  return !letters.length || latin.length / letters.length > 0.85;
+}
 async function buildCourse(topic, dur, level) {
   const step = (n, msg) => { const b = $('#lbuild'); if (b) b.innerHTML = `<div class="bsteps">${['Designing the course', 'Finding videos', 'Vetting and picking the best'].map((t, k) => `<div class="${k < n ? 'ok' : k === n ? 'now' : ''}">${k < n ? '✓' : k === n ? '<span class="spin sm"></span>' : '·'} ${t}${k === n && msg ? ` <span>${esc(msg)}</span>` : ''}</div>`).join('')}</div>`; };
   step(0);
@@ -710,7 +719,7 @@ async function buildCourse(topic, dur, level) {
   step(1, `${lessons.length} lesson${lessons.length > 1 ? 's' : ''}`);
   const cands = await pool(lessons, 4, async l => {
     const j = await yt('search', { part: 'id', type: 'video', q: l.query, maxResults: 8, relevanceLanguage: 'en', videoEmbeddable: 'true' });
-    return (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s >= 120 && !v.live).slice(0, 6);
+    return (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s >= 120 && !v.live && looksEnglish(v)).slice(0, 6);
   });
   step(2);
   const picks = [];
