@@ -32,7 +32,7 @@ let key = LS.get('key', '');
 let clientId = LS.get('cid', '') || '548477676853-c2d0kh0r7ngdoc07i1or67u24leidcoi.apps.googleusercontent.com';
 let on = LS.get('on', CAT.filter(t => t.kind === 'smart').map(t => t.id));
 let favs = LS.get('favs', {});
-let sound = LS.get('sound2', true);   // sound on by default (muted playback triggers YouTube's on-screen controls on phones)
+let sound = LS.get('sound2', LS.get('sound', true));   // keeps your earlier mute choice; 'off' plays at volume 0 instead of muting
 let mode = LS.get('mode', 'smart');
 let defMin = LS.get('defMin', 15);          // Default-mode Shorts time nudge, minutes per day (0 = off)
 let hidden = LS.get('hidden', {});          // creators marked 'Not for me'
