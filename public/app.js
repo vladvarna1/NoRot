@@ -32,7 +32,7 @@ let key = LS.get('key', '');
 let clientId = LS.get('cid', '') || '548477676853-c2d0kh0r7ngdoc07i1or67u24leidcoi.apps.googleusercontent.com';
 let on = LS.get('on', CAT.filter(t => t.kind === 'smart').map(t => t.id));
 let favs = LS.get('favs', {});
-let sound = LS.get('sound', false);
+let sound = LS.get('sound2', true);   // sound on by default (muted playback triggers YouTube's on-screen controls on phones)
 let mode = LS.get('mode', 'smart');
 let defMin = LS.get('defMin', 15);          // Default-mode Shorts time nudge, minutes per day (0 = off)
 let hidden = LS.get('hidden', {});          // creators marked 'Not for me'
@@ -495,7 +495,16 @@ function makePlayer(i) {
   });
   players.set(i, rec);
 }
-function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
+// YouTube's phone player shows its ⏮⏸⏭ controls for seconds whenever a video plays *muted*.
+// So "sound off" = unmuted at volume 0, never real mute. Real mute is only a fallback if autoplay gets blocked.
+const applySound = p => { try { p.unMute(); p.setVolume(sound ? 100 : 0); } catch {} };
+function startRec(rec) {
+  try { applySound(rec.p); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {}
+  setTimeout(() => {
+    if (players.get(cur) !== rec) return;
+    try { if (rec.p.getPlayerState() !== 1 && !rec.slide.classList.contains('paused')) { rec.p.mute(); rec.p.playVideo(); } } catch {}
+  }, 1500);
+}
 async function activate(i) {
   if (i === cur) return;
   cur = i;
@@ -1057,7 +1066,7 @@ function setView(v) {
 /* ================= events ================= */
 document.querySelector('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
 $('.modes').addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b && (b.dataset.m !== mode || !feed.length)) showMode(b.dataset.m); });
-$('#snd').onclick = () => { sound = !sound; LS.set('sound', sound); drawSound(); try { sound ? player?.unMute() : player?.mute(); } catch {} };
+$('#snd').onclick = () => { sound = !sound; LS.set('sound2', sound); drawSound(); if (player) applySound(player); };
 $('#up').onclick = () => go(-1);
 $('#dn').onclick = () => go(1);
 $('#brkGo').onclick = () => { $('#brk').classList.remove('on'); try { player?.playVideo(); } catch {} };
