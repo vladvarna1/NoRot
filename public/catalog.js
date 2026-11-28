@@ -23,6 +23,6 @@ window.CATALOG = [
     ch: ['@NerdForge','@Adam_Savage','@ApertureThinking','@LessonsfromtheScreenplay','@EveryFrameaPainting','@NerdWriter1','@CinemaWins','@ProkoTV','@Jazza','@WIRED','@Archdigest','@IanHubert2','@corridorcrew','@blenderguru','@DesignTheory','@Polyfjord','@kaptainkristian','@StudioBinder','@JimmyDiResta','@Thepolymathproject'] },
   { id: 'gaming', name: 'Gaming: R6 & FC', kind: 'interest', color: '#8fe3ff', desc: 'Rainbow Six Siege and EA FC — kept out of Smart Shorts on purpose.',
     ch: ['@Rainbow6Game','@VarsityGaming','@GetFlanked','@Coconutbrah','@KingGeorge','@Macie_Jay','@Rogue9','@Matimi0','@Spoit','@BikiniBodhi','@EASPORTSFC','@Bateson87','@Castro1021','@Nick28T','@AJ3','@NepentheZ','@Miniminter','@W2S','@chrismd10','@Sidemen'] },
-  { id: 'funny', name: 'Funny', kind: 'funny', color: '#ffcf3f', desc: 'Comedy, sketches and genuinely funny people. Feeds Funny Shorts.',
+  { id: 'funny', name: 'Funny', kind: 'interest', color: '#ffcf3f', desc: 'Comedy, sketches and genuinely funny people. Home only.',
     ch: ['@dudeperfect','@zachking','@BenAzelart','@SaturdayNightLive','@JimmyKimmelLive','@FailArmy','@dropout','@Smosh','@penguinz0','@ryan','@airrack','@MrBeast','@ScreenRant','@LastWeekTonight','@TeamCoco','@fallontonight','@LateNightSeth','@ColbertLateShow','@drewgooden','@kurtisconner','@JaidenAnimations','@theodd1sout','@ryangeorge','@ProZD','@VivaLaDirtLeague','@GoodMythicalMorning'] }
 ];

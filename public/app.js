@@ -223,8 +223,22 @@ function homeChips() {
   const sorts = isQ ? QSORTS : SORTS;
   $('#hbar').innerHTML = !(isQ || hchip === 'explore') ? '' :
     (isQ ? `<h2 class="qh">Results for “${esc(hchip.slice(2))}”</h2>` : '') +
-    (hchip === 'explore' ? `<div class="tg">${CAT.map(t => `<button class="tchip ${hx.includes(t.id) ? 'on' : ''}" style="--c:${t.color}" data-hx="${t.id}" aria-pressed="${hx.includes(t.id)}">${esc(t.name)}</button>`).join('')}</div>` : '') +
+    (hchip === 'explore' ? topicPickerHTML() : '') +
     `<div class="seg" role="tablist">${sorts.map(([id, n]) => `<button class="${id === hsort ? 'on' : ''}" data-hs="${id}" role="tab" aria-selected="${id === hsort}">${n}</button>`).join('')}<span class="segnote">${SNOTE[hsort]}</span></div>`;
+}
+let tpOpen = false;
+function topicPickerHTML() {
+  const label = hx.length === CAT.length ? 'All topics' : hx.length ? hx.map(id => TOPIC[id]?.name).slice(0, 2).join(', ') + (hx.length > 2 ? ` +${hx.length - 2}` : '') : 'No topics';
+  return `<div class="tpick"><button class="tpbtn" data-tp aria-expanded="${tpOpen}"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Topics: <b>${esc(label)}</b><svg class="car" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="tpop" ${tpOpen ? '' : 'hidden'}><div class="tpg">${CAT.map(t => `<label class="tpi" style="--c:${t.color}"><input type="checkbox" data-hxc="${t.id}" ${hx.includes(t.id) ? 'checked' : ''}><span>${esc(t.name)}</span></label>`).join('')}</div>
+    <div class="row"><button class="btn" data-tpall>All</button><button class="btn" data-tpnone>None</button><button class="btn pri" data-tpdone>Show videos</button></div></div></div>`;
+}
+function closeTopicPicker(apply) {
+  if (!tpOpen) return; tpOpen = false;
+  const picked = $$('#hbar [data-hxc]').filter(c => c.checked).map(c => c.dataset.hxc);
+  const changed = picked.join() !== hx.join();
+  hx = picked; LS.set('hx', hx);
+  if (apply && changed) renderHome(); else homeChips();
 }
 function chPopular(id) {
   // YouTube keeps an all-time "popular uploads" list per channel; cheap to read.
@@ -405,7 +419,6 @@ function slideHTML(v, i) {
     <div class="col">
       <div class="pl"><img src="${esc(v.th)}" alt="" loading="lazy"></div>
       <div class="tap" data-tap></div>
-      <div class="pind" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
       <div class="info">
         <div class="chrow"><button class="chb" data-ch="${esc(v.cid)}">${avHTML(v.cid, v.ch)}<b>${esc(v.ch)}</b></button>
           <button class="subb ${isSub(v.cid) ? 'done' : ''}" data-act="sub">${isSub(v.cid) ? 'Subscribed' : 'Subscribe'}</button></div>
@@ -440,6 +453,7 @@ function playShortSearch(q, list, at) {
 }
 function killPlayers() { for (const r of players.values()) try { r.p.destroy(); } catch {} players.clear(); player = null; }
 async function showMode(m) {
+  if (m === 'funny') m = 'smart';
   mode = m; LS.set('mode', m); shortsLoaded = true;
   drawModes();
   killPlayers(); cur = -1; rendered = 0; feed = [];
@@ -457,7 +471,7 @@ async function showMode(m) {
     if (m === 'default' && !LS.get('subs', []).length && !LS.get('hist', null)) toast('Default is mostly trending for now. Connect Google or import your history in You to make it yours.');
     fillAvatars(feed.slice(0, 80).map(v => v.cid)).then(() => { if (tok === shortTok) $$('#feed .slide').forEach(s => { const v = feed[+s.dataset.i]; const a = s.querySelector('.chb .av'); if (v && a && AV[v.cid]) a.outerHTML = avHTML(v.cid, v.ch); }); }).catch(() => {});
     // warm the other modes in the background so switching is instant
-    if (m !== 'search') setTimeout(() => ['smart', 'funny', 'default'].filter(x => x !== m).forEach(x => loadShorts(x).catch(() => {})), 4000);
+    if (m !== 'search') setTimeout(() => ['smart', 'default'].filter(x => x !== m).forEach(x => loadShorts(x).catch(() => {})), 4000);
   } catch (e) { if (tok === shortTok) smsg(errHTML(e)); }
 }
 const slotOf = i => feedEl.querySelector(`.slide[data-i="${i}"]`);
@@ -474,7 +488,7 @@ function makePlayer(i) {
     events: {
       onReady: e => { rec.ready = true; if (players.get(cur) === rec) startRec(rec); else { try { e.target.mute(); e.target.playVideo(); } catch {} } },   // non-current: play muted briefly to buffer
       onStateChange: e => {
-        if (e.data === 1) { slide.classList.add('playing'); if (players.get(cur) !== rec) { try { e.target.pauseVideo(); e.target.seekTo(0, true); } catch {} } }
+        if (e.data === 1) { if (players.get(cur) === rec) slide.classList.add('live'); else { try { e.target.pauseVideo(); e.target.seekTo(0, true); } catch {} } }
       }
     }
   });
@@ -491,8 +505,8 @@ async function activate(i) {
   await ytReady;
   if (cur !== i || view !== 'shorts') return;
   for (const [k, r] of [...players]) {
-    if (k < i - 1 || k > i + 4) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('playing'); }
-    else if (k !== i) try { r.p.pauseVideo(); } catch {}
+    if (k < i - 1 || k > i + 4) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('live'); }
+    else if (k !== i) { r.slide.classList.remove('live'); try { r.p.pauseVideo(); r.p.seekTo(0, true); } catch {} }
   }
   makePlayer(i);
   const rec = players.get(i);
@@ -525,7 +539,7 @@ setInterval(() => {
   if (defMin > 0 && c.def >= defMin * 60 && (c.def - defMin * 60) % 600 === 0) showBreak(Math.round(c.def / 60));
 }, 1000);
 function showBreak(min) {
-  $('#brkP').textContent = `You've spent ${min} minutes on Default Shorts today. Smart and Funny don't count towards this.`;
+  $('#brkP').textContent = `You've spent ${min} minutes on Default Shorts today. Smart doesn't count towards this.`;
   $('#brk').classList.add('on');
   try { player?.pauseVideo(); } catch {}
 }
@@ -652,6 +666,126 @@ function toggleTopic(id) {
   if (mode === 'smart') shortsLoaded = false;
 }
 
+
+/* ================= LEARN: AI course designer ================= */
+let courses = LS.get('courses', []);
+const WP = LS.get('wp', {});                       // videoId -> { w: seconds actually watched, d: duration }
+const DURS = [['quick', 'Quick · 1–2 videos', 1], ['week', '1 week', 7], ['2weeks', '2 weeks', 14], ['month', '1 month', 30]];
+const durOf = k => DURS.find(d => d[0] === k) || DURS[1];
+let openCourseId = null, building = false;
+const saveCourses = () => LS.set('courses', courses);
+const watchedPct = id => { const w = WP[id]; return w && w.d ? Math.min(1, w.w / w.d) : 0; };
+function lessonDone(c, i, depth = 0) {
+  const l = c.lessons[i]; if (!l) return false;
+  if (l.done) return true;
+  if (l.cover != null && depth < 3) return lessonDone(c, l.cover, depth + 1);
+  return !!l.vid && watchedPct(l.vid) >= 0.8;
+}
+const dayOf = (c, i) => durOf(c.dur)[2] === 1 ? 1 : Math.floor(i * durOf(c.dur)[2] / c.lessons.length) + 1;
+const courseDay = c => Math.floor((Date.now() - c.created) / 864e5) + 1;
+function courseStats(c) {
+  const n = c.lessons.length, done = c.lessons.filter((_, i) => lessonDone(c, i)).length;
+  const vids = [...new Set(c.lessons.map(l => l.vid).filter(Boolean))];
+  const total = vids.reduce((a, id) => a + (c.lessons.find(l => l.vid === id)?.v?.s || 0), 0);
+  const watched = vids.reduce((a, id) => a + Math.min(WP[id]?.w || 0, WP[id]?.d || 1e9), 0);
+  return { n, done, total, watched, next: c.lessons.findIndex((_, i) => !lessonDone(c, i)) };
+}
+const mins = s => Math.round(s / 60) + ' min';
+async function aiCall(task, body) {
+  const r = await fetch('/ai/' + task, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || 'The AI did not answer. Try again.');
+  return j;
+}
+async function buildCourse(topic, dur, level) {
+  const step = (n, msg) => { const b = $('#lbuild'); if (b) b.innerHTML = `<div class="bsteps">${['Designing the course', 'Finding videos', 'Vetting and picking the best'].map((t, k) => `<div class="${k < n ? 'ok' : k === n ? 'now' : ''}">${k < n ? '✓' : k === n ? '<span class="spin sm"></span>' : '·'} ${t}${k === n && msg ? ` <span>${esc(msg)}</span>` : ''}</div>`).join('')}</div>`; };
+  step(0);
+  const plan = await aiCall('plan', { topic, duration: durOf(dur)[1], level });
+  const lessons = (Array.isArray(plan.lessons) ? plan.lessons : []).slice(0, 16).map(l => ({
+    title: String(l.title || '').slice(0, 140), goal: String(l.goal || '').slice(0, 300),
+    points: (Array.isArray(l.points) ? l.points : []).map(x => String(x).slice(0, 240)).slice(0, 6),
+    query: String(l.query || l.title || topic).slice(0, 100), minutes: +l.minutes || 15
+  })).filter(l => l.title);
+  if (!lessons.length) throw new Error('Could not design a course for that. Try wording the topic differently.');
+  step(1, `${lessons.length} lesson${lessons.length > 1 ? 's' : ''}`);
+  const cands = await pool(lessons, 4, async l => {
+    const j = await yt('search', { part: 'id', type: 'video', q: l.query, maxResults: 8, relevanceLanguage: 'en', videoEmbeddable: 'true' });
+    return (await details((j.items || []).map(i => i.id.videoId))).filter(v => v.s >= 120 && !v.live).slice(0, 6);
+  });
+  step(2);
+  const picks = [];
+  for (let b = 0; b < lessons.length; b += 6) {
+    const part = lessons.slice(b, b + 6).map((l, k) => ({ lesson: b + k, title: l.title, goal: l.goal,
+      candidates: (cands[b + k] || []).map(v => ({ id: v.id, title: v.t, channel: v.ch, views: +v.vw || 0, likes: +v.lk || 0, minutes: Math.round(v.s / 60), year: String(v.pub).slice(0, 4), desc: v.d.slice(0, 220) })) }));
+    try { const r = await aiCall('pick', { topic, level, lessons: part }); if (Array.isArray(r.picks)) picks.push(...r.picks); } catch {}
+  }
+  const all = new Map(cands.flat().filter(Boolean).map(v => [v.id, v]));
+  lessons.forEach((l, i) => {
+    const p = picks.find(p => +p.lesson === i && p.videoId);
+    let v = p && all.get(String(p.videoId));
+    if (v) { l.why = String(p.why || '').slice(0, 300); l.conf = ['high', 'medium', 'low'].includes(p.confidence) ? p.confidence : 'medium'; }
+    else if ((v = (cands[i] || [])[0])) { l.why = 'Best match from search; the AI found no clear winner, so give it a critical eye.'; l.conf = 'low'; }
+    if (v) { l.vid = v.id; l.v = { id: v.id, t: v.t, ch: v.ch, cid: v.cid, s: v.s, th: v.th, vw: v.vw, pub: v.pub, d: v.d }; }
+  });
+  // one great video covering several lessons: later lessons point back to the first
+  lessons.forEach((l, i) => { const j = lessons.findIndex(x => x.vid && x.vid === l.vid); if (j > -1 && j < i) l.cover = j; });
+  const c = { id: Date.now().toString(36), topic, dur, level, title: String(plan.title || topic).slice(0, 140), summary: String(plan.summary || '').slice(0, 600), lessons, created: Date.now() };
+  courses.unshift(c); saveCourses();
+  return c;
+}
+function renderLearn() {
+  openCourseId = null;
+  const list = courses.map(c => { const s = courseStats(c); const pct = s.n ? Math.round(s.done / s.n * 100) : 0;
+    return `<button class="ccard" data-course="${c.id}"><div class="cct"><b>${esc(c.title)}</b><span>${esc(durOf(c.dur)[1])} · ${s.n} lesson${s.n > 1 ? 's' : ''} · ${pct === 100 ? 'Completed' : 'Day ' + Math.min(courseDay(c), durOf(c.dur)[2])}</span></div>
+      <div class="bar"><i style="width:${pct}%"></i></div><span class="ccp">${s.done}/${s.n} done · ${mins(s.watched)} of ${mins(s.total)} watched</span></button>`; }).join('');
+  $('#learn').innerHTML = `<div class="pad wrap">
+    <h1>Learn</h1>
+    <p class="lead">Type any topic. Brainfeed designs a course, finds and vets the best videos, and turns it into a to-do list that ticks itself off as you watch.</p>
+    <form id="lf" class="box lform">
+      <label for="lt">What do you want to learn?</label>
+      <input id="lt" type="text" placeholder="e.g. How the stock market works" maxlength="200" required autocomplete="off">
+      <div class="lrow">
+        <div><label for="ld">Course length</label><select id="ld">${DURS.map(d => `<option value="${d[0]}" ${d[0] === 'week' ? 'selected' : ''}>${d[1]}</option>`).join('')}</select></div>
+        <div><label for="ll">Your level</label><select id="ll"><option value="beginner">Beginner</option><option value="some prior knowledge">Some knowledge</option><option value="advanced">Advanced</option></select></div>
+      </div>
+      <div class="row"><button class="btn pri" type="submit" ${building ? 'disabled' : ''}>Build my course</button></div>
+      <div id="lbuild"></div>
+      <p class="fine">The AI picks videos from their title, channel, description and stats and favours credible educators. It can't watch them, so double-check anything critical. Building a course uses about 100 quota units per lesson.</p>
+    </form>
+    ${courses.length ? `<h2 class="sh">Your courses</h2><div class="clist">${list}</div>` : ''}
+  </div>`;
+}
+function renderCourse(id) {
+  const c = courses.find(x => x.id === id); if (!c) return renderLearn();
+  openCourseId = id;
+  const s = courseStats(c), today = courseDay(c), pct = s.n ? Math.round(s.done / s.n * 100) : 0;
+  const nx = s.next > -1 ? c.lessons[s.next] : null, nv = nx && (nx.cover != null ? c.lessons[nx.cover] : nx).v;
+  const item = (l, i) => {
+    const done = lessonDone(c, i), day = dayOf(c, i), due = !done && day <= today, wp = l.vid ? watchedPct(l.vid) : 0;
+    const video = l.cover != null ? `<p class="cov">Covered by the video in lesson ${l.cover + 1}, which explains both thoroughly.</p>`
+      : l.v ? `<button class="lvid" data-lplay="${i}"><span class="lth"><img src="${esc(l.v.th)}" alt="" loading="lazy"><span class="dur">${fmtDur(l.v.s)}</span>${wp ? `<span class="wbar"><i style="width:${Math.round(wp * 100)}%"></i></span>` : ''}</span>
+          <span class="lvt"><b>${esc(l.v.t)}</b><span>${esc(l.v.ch)} · ${views(l.v.vw)}</span>${l.why ? `<span class="why"><span class="conf ${l.conf}">${l.conf === 'high' ? 'Vetted' : l.conf === 'low' ? 'Check it' : 'Good pick'}</span>${esc(l.why)}</span>` : ''}</span></button>`
+      : '<p class="cov">No suitable video found. Try searching this lesson on Home.</p>';
+    return `<li class="${done ? 'done' : ''} ${due ? 'due' : ''}">
+      <button class="chk" data-ltick="${i}" aria-label="${done ? 'Mark not done' : 'Mark done'}" aria-pressed="${done}">${done ? '✓' : ''}</button>
+      <div class="lbody"><span class="lday">Day ${day}${due ? ' · due' : ''}${wp && !done ? ` · ${Math.round(wp * 100)}% watched` : ''}</span><b class="ltitle">${i + 1}. ${esc(l.title)}</b><p class="lgoal">${esc(l.goal)}</p>
+        ${l.points.length ? `<details><summary>Key points</summary><ul>${l.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}${video}</div></li>`;
+  };
+  $('#learn').innerHTML = `<div class="pad wrap">
+    <button class="back" data-lback>‹ All courses</button>
+    <h1>${esc(c.title)}</h1><p class="lead">${esc(c.summary)}</p>
+    <div class="cprog"><div class="bar big"><i style="width:${pct}%"></i></div><span><b>${s.done}/${s.n}</b> lessons · <b>${mins(s.watched)}</b> of ${mins(s.total)} watched · ${esc(durOf(c.dur)[1])}</span></div>
+    ${nx && nv ? `<div class="upnext"><span class="unl">Up next · Day ${dayOf(c, s.next)}</span><button class="lvid big" data-lplay="${nx.cover != null ? nx.cover : s.next}"><span class="lth"><img src="${esc(nv.th)}" alt=""><span class="dur">${fmtDur(nv.s)}</span></span><span class="lvt"><b>${esc(nx.title)}</b><span>${esc(nv.t)} · ${esc(nv.ch)}</span><span class="btn pri" style="margin-top:10px;width:max-content">▶ Watch lesson</span></span></button></div>` : (s.n && s.done === s.n ? '<div class="upnext"><b>Course complete. 🎓</b></div>' : '')}
+    <h2 class="sh">To-do</h2>
+    <ol class="todo">${c.lessons.map(item).join('')}</ol>
+    <div class="row"><button class="btn" data-ldel="${c.id}">Delete course</button></div>
+  </div>`;
+}
+function playLesson(i) {
+  const c = courses.find(x => x.id === openCourseId); const l = c?.lessons[i]; if (!l?.v) return;
+  openVideo(l.v);
+}
+
 /* ================= SHEET: video + channel ================= */
 function openSheet(html) {
   $('#sbody').innerHTML = html; $('#sbody').scrollTop = 0;
@@ -659,14 +793,37 @@ function openSheet(html) {
   try { player?.pauseVideo(); } catch {}
   closeComments();
 }
-function hideSheet() { $('#sheet').classList.remove('on'); $('#sbody').innerHTML = ''; if (view === 'shorts') try { player?.playVideo(); } catch {} }
+let vplayer = null, vtrack = 0;
+function stopVideoTracking() { clearInterval(vtrack); vtrack = 0; LS.set('wp', WP); try { vplayer?.destroy(); } catch {} vplayer = null; }
+function hideSheet() {
+  stopVideoTracking();
+  $('#sheet').classList.remove('on'); $('#sbody').innerHTML = '';
+  if (view === 'shorts') try { player?.playVideo(); } catch {}
+  if (view === 'learn' && openCourseId) renderCourse(openCourseId);
+}
 function openVideo(v) {
   markSeen(v.id);
-  openSheet(`<div class="vp"><iframe src="https://www.youtube.com/embed/${encodeURIComponent(v.id)}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen title="${esc(v.t)}"></iframe></div>
+  stopVideoTracking();
+  openSheet(`<div class="vp"><div id="vpp"></div></div>
     <div class="meta"><h2>${esc(v.t)}</h2><p class="sub">${views(v.vw)} · ${ago(v.pub)}</p>
       <div class="cr" style="border:0;margin-top:8px"><button class="crm" data-ch="${esc(v.cid)}">${avHTML(v.cid, v.ch)}<div><b>${esc(v.ch)}</b><span>More from this creator ›</span></div></button>${starBtn(v.cid)}</div>
       <div class="row"><a class="btn" href="https://youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener">Open in YouTube ↗</a></div>
       ${v.d ? `<p class="desc">${esc(v.d)}</p>` : ''}</div>`);
+  // count seconds actually played (not skipped) so courses tick off from real watch time
+  ytReady.then(() => {
+    if (!$('#vpp')) return;
+    vplayer = new YT.Player('vpp', { videoId: v.id, width: '100%', height: '100%', playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1 }, events: { onReady: e => { try { e.target.playVideo(); } catch {} } } });
+    let tick = 0;
+    vtrack = setInterval(() => {
+      try {
+        if (vplayer?.getPlayerState?.() !== 1) return;
+        const w = WP[v.id] || (WP[v.id] = { w: 0, d: 0 });
+        w.d = Math.round(vplayer.getDuration()) || v.s || w.d;
+        w.w = Math.min(w.d || Infinity, w.w + 1);
+        if (++tick % 5 === 0) LS.set('wp', WP);
+      } catch {}
+    }, 1000);
+  });
 }
 async function openChannel(id) {
   const title = NAMES[id] || 'Creator';
@@ -778,7 +935,7 @@ function renderYou() {
   </div>
   <div class="box">
     <h2>Brain check</h2>
-    <p>Minutes of <b>Default</b> Shorts per day before you get a nudge to switch to Smart (then again every 10 minutes). Smart and Funny are never limited. 0 turns it off. Today on Default: ${Math.round((today().def || 0) / 60)} min.</p>
+    <p>Minutes of <b>Default</b> Shorts per day before you get a nudge to switch to Smart (then again every 10 minutes). Smart is never limited. 0 turns it off. Today on Default: ${Math.round((today().def || 0) / 60)} min.</p>
     <label for="dIn">Default Shorts minutes per day</label><input id="dIn" type="number" min="0" inputmode="numeric" value="${defMin}">
     <div class="row"><button class="btn" id="dSave">Save</button><button class="btn" id="refresh">Refresh all feeds</button></div>
   </div>
@@ -798,6 +955,7 @@ function setView(v) {
   else { try { player?.pauseVideo(); } catch {} closeComments(); }
   if (v === 'explore' && !exTopic) renderExplore();
   if (v === 'you') renderYou();
+  if (v === 'learn') { if (openCourseId) renderCourse(openCourseId); else renderLearn(); }
 }
 
 /* ================= events ================= */
@@ -812,8 +970,10 @@ $('#csx').onclick = closeComments;
 $('#csf').addEventListener('submit', e => { e.preventDefault(); postComment(); });
 $('#hchips').addEventListener('click', e => { const b = e.target.closest('[data-h]'); if (!b) return; hchip = b.dataset.h; LS.set('hchip', hchip.startsWith('q:') ? 'foryou' : hchip); renderHome(); $('#home').scrollTop = 0; });
 $('#hbar').addEventListener('click', e => {
-  const t = e.target.closest('[data-hx]');
-  if (t) { const id = t.dataset.hx; hx = hx.includes(id) ? hx.filter(x => x !== id) : [...hx, id]; LS.set('hx', hx); return renderHome(); }
+  if (e.target.closest('[data-tp]')) { if (tpOpen) return closeTopicPicker(true); tpOpen = true; return homeChips(); }
+  if (e.target.closest('[data-tpall]')) return $$('#hbar [data-hxc]').forEach(c => { c.checked = true; });
+  if (e.target.closest('[data-tpnone]')) return $$('#hbar [data-hxc]').forEach(c => { c.checked = false; });
+  if (e.target.closest('[data-tpdone]')) return closeTopicPicker(true);
   const s = e.target.closest('[data-hs]');
   if (s) { hsort = s.dataset.hs; LS.set('hsort', hsort); renderHome(); }
 });
@@ -911,6 +1071,23 @@ document.addEventListener('click', e => {
   if (t.id === 'dSave') { defMin = Math.max(0, +$('#dIn').value || 0); LS.set('defMin', defMin); toast('Saved'); }
   if (t.id === 'refresh') { LS.delPrefix('c:'); shortsLoaded = false; toast('Feeds will reload'); renderHome(); }
 });
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'lf') return;
+  e.preventDefault();
+  const topic = $('#lt').value.trim(); if (!topic || building) return;
+  building = true; $('#lf button[type=submit]').disabled = true;
+  try { const c = await buildCourse(topic, $('#ld').value, $('#ll').value); building = false; if (view === 'learn') renderCourse(c.id); toast('Course ready: ' + c.lessons.length + ' lessons'); }
+  catch (err) { building = false; const b = $('#lbuild'); if (b) b.innerHTML = `<p class="bad">${esc(err.message)}</p>`; const btn = $('#lf button[type=submit]'); if (btn) btn.disabled = false; }
+});
+$('#learn').addEventListener('click', e => {
+  const t = e.target;
+  const cc = t.closest('[data-course]'); if (cc) { renderCourse(cc.dataset.course); $('#learn').scrollTop = 0; return; }
+  if (t.closest('[data-lback]')) return renderLearn();
+  const pl = t.closest('[data-lplay]'); if (pl) return playLesson(+pl.dataset.lplay);
+  const tk = t.closest('[data-ltick]'); if (tk) { const c = courses.find(x => x.id === openCourseId); const l = c?.lessons[+tk.dataset.ltick]; if (!l) return; l.done = !lessonDone(c, +tk.dataset.ltick); if (!l.done && l.vid && watchedPct(l.vid) >= 0.8) { toast('Watched 80%+ already, so it stays done'); } saveCourses(); return renderCourse(openCourseId); }
+  const dl = t.closest('[data-ldel]'); if (dl) { if (dl.dataset.confirm) { courses = courses.filter(x => x.id !== dl.dataset.ldel); saveCourses(); return renderLearn(); } dl.dataset.confirm = 1; dl.textContent = 'Tap again to delete'; }
+});
+document.addEventListener('pointerdown', e => { if (tpOpen && !e.target.closest('.tpick')) closeTopicPicker(true); });
 document.addEventListener('change', e => { if (e.target.id === 'hIn' && e.target.files[0]) importHistory(e.target.files[0]); });
 
 /* ================= start ================= */
@@ -918,7 +1095,7 @@ drawSound();
 loadGis();
 drawModes();
 const start = location.hash.slice(1);
-setView(['shorts', 'explore', 'you'].includes(start) ? start : 'home');
+setView(['shorts', 'explore', 'you', 'learn'].includes(start) ? start : 'home');
 if (view === 'home') renderHome();
 // warm the Shorts feed in the background so the Shorts tab opens fast
 setTimeout(() => { if (view !== 'shorts') loadShorts(mode).catch(() => {}); }, 2500);
