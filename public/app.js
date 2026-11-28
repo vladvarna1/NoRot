@@ -728,6 +728,29 @@ async function buildCourse(topic, dur, level) {
       candidates: (cands[b + k] || []).map(v => ({ id: v.id, title: v.t, channel: v.ch, views: +v.vw || 0, likes: +v.lk || 0, minutes: Math.round(v.s / 60), year: String(v.pub).slice(0, 4), desc: v.d.slice(0, 220) })) }));
     try { const r = await aiCall('pick', { topic, level, lessons: part }); if (Array.isArray(r.picks)) picks.push(...r.picks); } catch {}
   }
+  // second chance: lessons with a weak or missing pick get a differently-worded search and a re-pick
+  const weak = lessons.map((l, i) => i).filter(i => { const p = picks.find(p => +p.lesson === i && p.videoId); return !p || p.confidence === 'low'; }).slice(0, 6);
+  if (weak.length) {
+    step(2, `taking a second look at ${weak.length} lesson${weak.length > 1 ? 's' : ''}`);
+    const seenIds = new Set(cands.flat().filter(Boolean).map(v => v.id));
+    const more = await pool(weak, 4, async i => {
+      const q = `${lessons[i].title} ${topic} explained for beginners`.slice(0, 100);
+      const j = await yt('search', { part: 'id', type: 'video', q, maxResults: 8, relevanceLanguage: 'en', videoEmbeddable: 'true', order: 'relevance' });
+      return (await details((j.items || []).map(x => x.id.videoId).filter(id => !seenIds.has(id)))).filter(v => v.s >= 120 && !v.live && looksEnglish(v)).slice(0, 6);
+    });
+    const part = weak.map((i, k) => ({ lesson: i, title: lessons[i].title, goal: lessons[i].goal,
+      candidates: [...(more[k] || []), ...(cands[i] || [])].slice(0, 8).map(v => ({ id: v.id, title: v.t, channel: v.ch, views: +v.vw || 0, likes: +v.lk || 0, minutes: Math.round(v.s / 60), year: String(v.pub).slice(0, 4), desc: v.d.slice(0, 220) })) }));
+    weak.forEach((i, k) => { cands[i] = [...(more[k] || []), ...(cands[i] || [])]; });
+    try {
+      const r = await aiCall('pick', { topic, level, lessons: part });
+      const rank = c => ({ high: 3, medium: 2, low: 1 }[c] || 0);
+      for (const np of (r.picks || [])) {
+        if (!np.videoId) continue;
+        const k = picks.findIndex(p => +p.lesson === +np.lesson);
+        if (k < 0) picks.push(np); else if (rank(np.confidence) > rank(picks[k].confidence) || !picks[k].videoId) picks[k] = np;
+      }
+    } catch {}
+  }
   const all = new Map(cands.flat().filter(Boolean).map(v => [v.id, v]));
   lessons.forEach((l, i) => {
     const p = picks.find(p => +p.lesson === i && p.videoId);
