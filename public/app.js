@@ -704,12 +704,14 @@ async function findCreators(topicId, q) {
   const box = $('#fmr'); if (!box) return;
   box.innerHTML = '<div class="spin" style="margin:14px auto"></div>';
   try {
-    const j = await yt('search', { part: 'snippet', type: 'channel', q, maxResults: 15 });
+    const j = await yt('search', { part: 'snippet', type: 'channel', q, maxResults: 25 });
     const ids = (j.items || []).map(i => i.snippet?.channelId || i.id?.channelId).filter(Boolean);
     let subs = {};
     if (ids.length) { const c = await yt('channels', { part: 'snippet,statistics', id: ids.join(','), maxResults: 50 }); for (const ch of c.items || []) { subs[ch.id] = +ch.statistics?.subscriberCount || 0; noteChannel(ch.id, ch.snippet.title, ch.snippet.thumbnails?.default?.url); } }
     const nf = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : n;
-    box.innerHTML = ids.length ? '<div class="crs fmrl">' + ids.map(c => crRow(c, NAMES[c], nf(subs[c] || 0) + ' subscribers', { add: topicId })).join('') + '</div>' : '<p class="note">No channels found.</p>';
+    const ranked = ids.filter(c => (subs[c] || 0) >= 1000).sort((a, b) => (subs[b] || 0) - (subs[a] || 0));
+    const show = ranked.length ? ranked : ids;
+    box.innerHTML = show.length ? '<div class="crs fmrl">' + show.map(c => crRow(c, NAMES[c], nf(subs[c] || 0) + ' subscribers', { add: topicId })).join('') + '</div>' : '<p class="note">No channels found.</p>';
   } catch (e) { box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`; }
 }
 function hideCreator(id) {
