@@ -487,7 +487,7 @@ function makePlayer(i) {
     playerVars: { autoplay: 0, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, loop: 1, playlist: v.id, rel: 0, modestbranding: 1, cc_load_policy: 0 },
     events: {
       // Preloaded players are loaded but never started: un-pausing a video makes YouTube show its controls for seconds.
-      onReady: () => { rec.ready = true; if (players.get(cur) === rec) startRec(rec); },
+      onReady: e => { rec.ready = true; applySound(e.target); rec.snd = sound; if (players.get(cur) === rec) startRec(rec); },
       onStateChange: e => {
         if (e.data === 1) { rec.started = true; if (players.get(cur) === rec) slide.classList.add('live'); else try { e.target.pauseVideo(); } catch {} }
       }
@@ -497,9 +497,11 @@ function makePlayer(i) {
 }
 // YouTube's phone player shows its ⏮⏸⏭ controls for seconds whenever a video plays *muted*.
 // So "sound off" = unmuted at volume 0, never real mute. Real mute is only a fallback if autoplay gets blocked.
+// Any mute/volume change on a *playing* phone player also flashes the controls, so each preloaded Short gets its
+// sound level while it is still waiting off-screen; landing on it is then a plain play().
 const applySound = p => { try { p.unMute(); p.setVolume(sound ? 100 : 0); } catch {} };
 function startRec(rec) {
-  try { applySound(rec.p); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {}
+  try { if (rec.snd !== sound) { applySound(rec.p); rec.snd = sound; } rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {}
   setTimeout(() => {
     if (players.get(cur) !== rec) return;
     try { if (rec.p.getPlayerState() !== 1 && !rec.slide.classList.contains('paused')) { rec.p.mute(); rec.p.playVideo(); } } catch {}
@@ -1066,7 +1068,7 @@ function setView(v) {
 /* ================= events ================= */
 document.querySelector('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); });
 $('.modes').addEventListener('click', e => { const b = e.target.closest('button[data-m]'); if (b && (b.dataset.m !== mode || !feed.length)) showMode(b.dataset.m); });
-$('#snd').onclick = () => { sound = !sound; LS.set('sound2', sound); drawSound(); if (player) applySound(player); };
+$('#snd').onclick = () => { sound = !sound; LS.set('sound2', sound); drawSound(); for (const r of players.values()) { if (r.ready) { applySound(r.p); r.snd = sound; } } };
 $('#up').onclick = () => go(-1);
 $('#dn').onclick = () => go(1);
 $('#brkGo').onclick = () => { $('#brk').classList.remove('on'); try { player?.playVideo(); } catch {} };
