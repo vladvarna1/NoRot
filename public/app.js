@@ -486,15 +486,16 @@ function makePlayer(i) {
     videoId: v.id, width: '100%', height: '100%',
     playerVars: { autoplay: 0, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, loop: 1, playlist: v.id, rel: 0, modestbranding: 1, cc_load_policy: 0 },
     events: {
-      onReady: e => { rec.ready = true; if (players.get(cur) === rec) startRec(rec); else { try { e.target.mute(); e.target.playVideo(); } catch {} } },   // non-current: play muted briefly to buffer
+      // Preloaded players are loaded but never started: un-pausing a video makes YouTube show its controls for seconds.
+      onReady: () => { rec.ready = true; if (players.get(cur) === rec) startRec(rec); },
       onStateChange: e => {
-        if (e.data === 1) { if (players.get(cur) === rec) slide.classList.add('live'); else { try { e.target.pauseVideo(); e.target.seekTo(0, true); } catch {} } }
+        if (e.data === 1) { rec.started = true; if (players.get(cur) === rec) slide.classList.add('live'); else try { e.target.pauseVideo(); } catch {} }
       }
     }
   });
   players.set(i, rec);
 }
-function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); if ((rec.p.getCurrentTime?.() || 0) > 1) rec.p.seekTo(0, true); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
+function startRec(rec) { try { sound ? rec.p.unMute() : rec.p.mute(); rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {} }
 async function activate(i) {
   if (i === cur) return;
   cur = i;
@@ -504,9 +505,11 @@ async function activate(i) {
   syncRating(v);
   await ytReady;
   if (cur !== i || view !== 'shorts') return;
+  // anything that has already played (e.g. the Short you just left) is thrown away and re-loaded fresh if needed,
+  // so every Short you land on starts clean instead of being un-paused
   for (const [k, r] of [...players]) {
-    if (k < i - 1 || k > i + 4) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('live'); }
-    else if (k !== i) { r.slide.classList.remove('live'); try { r.p.pauseVideo(); r.p.seekTo(0, true); } catch {} }
+    if (k === i) continue;
+    if (k < i || k > i + 3 || r.started) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('live', 'paused'); }
   }
   makePlayer(i);
   const rec = players.get(i);
