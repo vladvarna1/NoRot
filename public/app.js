@@ -260,10 +260,10 @@ async function homeFeed(which) {
   if (which === 'explore') {
     if (!hx.length) return [];
     return cached('hx:' + hsort + ':' + [...hx].sort().join(','), hsort === 'classics' ? 1440 : 180, async () => {
-      const handles = shuffle([...new Set(CAT.filter(t => hx.includes(t.id)).flatMap(t => t.ch))]).slice(0, 24);
+      const handles = shuffle([...new Set(CAT.filter(t => hx.includes(t.id)).flatMap(topicCreators))]).slice(0, 24);
       const per = hsort === 'recent' ? 3 : 5;
       const ids = (await pool(handles, 8, async h => {
-        const id = await toId(h); if (!id) return [];
+        const id = await toId(h); if (!id || hidden[id]) return [];
         return (hsort === 'classics' ? await chPopular(id) : await chVideos(id, 'long', 10)).slice(0, hsort === 'popular' ? 8 : per);
       })).flat();
       let v = (await details(ids)).filter(x => x.s > 180 || x.live);
@@ -282,8 +282,8 @@ async function homeFeed(which) {
     let chans = [...w.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30);
     if (!chans.length) {
       if (which !== 'foryou') return [];
-      const hs = shuffle(CAT.filter(t => on.includes(t.id)).flatMap(t => t.ch)).slice(0, 18);
-      chans = (await pool(hs, 8, toId)).filter(Boolean).map(id => [id, 1]);
+      const hs = shuffle(CAT.filter(t => on.includes(t.id)).flatMap(topicCreators)).slice(0, 18);
+      chans = (await pool(hs, 8, toId)).filter(id => id && !hidden[id]).map(id => [id, 1]);
     }
     const weight = Object.fromEntries(chans);
     const ids = (await pool(chans, 8, async ([id]) => (await chVideos(id, 'long', 8)).slice(0, 5))).flat();
@@ -310,7 +310,7 @@ async function renderHome() {
   const tok = ++homeTok, L = $('#hlist');
   L.innerHTML = skel(6);
   try {
-    const list = remember(await homeFeed(hchip));
+    const list = remember(await homeFeed(hchip)).filter(v => !hidden[v.cid]);
     if (tok !== homeTok) return;
     if (!list.length) {
       L.innerHTML = hchip === 'subs' ? emptyHTML('No subscriptions yet', 'Connect your Google account in the You tab to bring in your subscriptions.', '<button class="btn pri" data-go="you">Connect Google</button>')
@@ -344,8 +344,8 @@ const IC = {
 };
 function shortPool(m) {
   if (m === 'fav') return Object.keys(favs);
-  const topics = m === 'funny' ? CAT.filter(t => t.kind === 'funny') : CAT.filter(t => t.kind === 'smart' && on.includes(t.id));
-  return [...new Set(topics.flatMap(t => t.ch))];
+  const topics = CAT.filter(t => t.kind === 'smart' && on.includes(t.id));
+  return [...new Set(topics.flatMap(topicCreators))];
 }
 // Smart: creators that appear in your watch history get picked (and ranked) more often.
 async function weightedPick(handles, n) {
@@ -634,30 +634,89 @@ let exTopic = null;
 const kindLabel = t => t.kind === 'smart' ? 'Smart Shorts' : t.kind === 'funny' ? 'Funny Shorts' : 'Home only';
 function tileHTML(t) {
   const sw = t.kind === 'smart' ? `<button class="sw ${on.includes(t.id) ? 'on' : ''}" data-tog="${t.id}" role="switch" aria-checked="${on.includes(t.id)}" aria-label="Use ${esc(t.name)} in Smart Shorts"></button>` : '';
-  return `<div class="tile" style="--c:${t.color}"><button class="tmain" data-open="${t.id}"><span class="tdot"><svg viewBox="0 0 24 24">${ICON[t.id] || ''}</svg></span><b>${esc(t.name)}</b><span>${t.ch.length} creators · ${kindLabel(t)}</span></button>${sw}</div>`;
+  return `<div class="tile" style="--c:${t.color}"><button class="tmain" data-open="${t.id}"><span class="tdot"><svg viewBox="0 0 24 24">${ICON[t.id] || ''}</svg></span><b>${esc(t.name)}</b><span>${topicCreators(t).length}+ creators · ${kindLabel(t)}</span></button>${sw}</div>`;
 }
 function renderExplore() {
   exTopic = null;
   const nOn = on.length, nFav = Object.keys(favs).length;
   $('#explore').innerHTML = `<div class="pad"><h1>Topics</h1><div class="how"><p><b>Switches</b> choose what your <b>Smart Shorts</b> show. ${nOn} of ${CAT.filter(t => t.kind === 'smart').length} on.</p><p><b>Tap a topic</b> to see its creators, then <b>★ star</b> the ones you love: starred creators make up your <b>Favs</b> Shorts. ${nFav} starred.</p></div></div><div class="tiles">${CAT.map(tileHTML).join('')}</div>`;
 }
+// ---- creators per topic: hand-picked + added by you + auto-discovered on YouTube ----
+let discovered = LS.get('disc', {});            // topicId -> { t, ids }
+let extra = LS.get('extra', {});                // topicId -> [channelId] added by you
+const DISC_TTL = 14 * 864e5;
+const topicCreators = t => [...new Set([...t.ch, ...(extra[t.id] || []), ...(discovered[t.id]?.ids || [])])].filter(x => !hidden[x]);
+async function discoverTopic(t) {
+  const d = discovered[t.id];
+  if (d && Date.now() - d.t < DISC_TTL) return d.ids;
+  const j = await yt('search', { part: 'snippet', type: 'channel', q: t.disc, maxResults: 50, relevanceLanguage: 'en' });
+  const ids = [...new Set((j.items || []).map(i => i.snippet?.channelId || i.id?.channelId).filter(Boolean))];
+  const keep = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const c = await yt('channels', { part: 'snippet,statistics', id: ids.slice(i, i + 50).join(','), maxResults: 50 });
+    for (const ch of c.items || []) if (+ch.statistics?.subscriberCount >= 100000) { keep.push(ch.id); noteChannel(ch.id, ch.snippet.title, ch.snippet.thumbnails?.default?.url); }
+  }
+  discovered[t.id] = { t: Date.now(), ids: keep }; LS.set('disc', discovered);
+  return keep;
+}
+// background: refresh one stale topic at a time so quota use stays tiny (≈100 units per topic every 2 weeks)
+function discoverLoop() {
+  const t = CAT.find(t => t.disc && !(discovered[t.id] && Date.now() - discovered[t.id].t < DISC_TTL));
+  if (!t || !key && !location.origin.startsWith('http')) return;
+  discoverTopic(t).catch(() => {}).finally(() => setTimeout(discoverLoop, 30000));
+}
+setTimeout(discoverLoop, 12000);
+const crRow = (id, title, sub, opts = {}) => `<div class="cr"><button class="crm" data-ch="${esc(id)}">${avHTML(id, title)}<div><b>${esc(title || NAMES[id] || id)}</b><span>${esc(sub || '')}</span></div></button>
+  ${opts.add ? `<button class="btn sm" data-addto="${esc(opts.add)}" data-cid="${esc(id)}">+ Add</button>` : ''}${opts.remove ? `<button class="iconb" data-rmfrom="${esc(opts.remove)}" data-cid="${esc(id)}" aria-label="Remove from topic" title="Remove from this topic">✕</button>` : ''}
+  <button class="iconb" data-hidech="${esc(id)}" aria-label="Hide creator everywhere" title="Hide everywhere"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg></button>${starBtn(id)}</div>`;
 async function openTopic(id) {
   const t = TOPIC[id]; if (!t) return;
   exTopic = id;
   const ex = $('#explore');
+  const mine = (extra[id] || []).filter(x => !hidden[x]);
   const sw = t.kind === 'smart' ? `<div class="row"><button class="sw ${on.includes(id) ? 'on' : ''}" style="--c:${t.color}" data-tog="${id}" role="switch" aria-checked="${on.includes(id)}" aria-label="In Smart Shorts"></button><span>In my Smart Shorts</span></div>` : '';
-  ex.innerHTML = `<div class="pad"><button class="back" data-back>‹ All topics</button><h1>${esc(t.name)}</h1><p class="lead">${esc(t.desc)}</p>${sw}<div class="row"><button class="btn" data-hgo="${id}">Watch this topic on Home</button></div></div>
-    <div class="crs" id="crs">${t.ch.map(h => `<div class="cr"><span class="av"></span><div class="crm"><div><b>${esc(h)}</b><span>Loading…</span></div></div></div>`).join('')}</div>`;
+  ex.innerHTML = `<div class="pad"><button class="back" data-back>‹ All topics</button><h1>${esc(t.name)}</h1><p class="lead">${esc(t.desc)}</p>${sw}<div class="row"><button class="btn" data-hgo="${id}">Watch this topic on Home</button></div>
+    <form class="fmc" data-fmc="${id}"><input type="search" placeholder="Find more creators for ${esc(t.name)}…" autocomplete="off" enterkeyhint="search"><button class="btn pri" type="submit">Search</button></form><div id="fmr"></div></div>
+    ${mine.length ? `<h2 class="sh pad0">Added by you · ${mine.length}</h2><div class="crs">${mine.map(c => crRow(c, NAMES[c], 'Added by you', { remove: id })).join('')}</div>` : ''}
+    <h2 class="sh pad0">Hand-picked · <span id="hpn">${t.ch.length}</span></h2>
+    <div class="crs" id="crs">${t.ch.slice(0, 12).map(h => `<div class="cr"><span class="av"></span><div class="crm"><div><b>${esc(h)}</b><span>Loading…</span></div></div></div>`).join('')}</div>
+    <h2 class="sh pad0">Discovered on YouTube · <span id="dsn">…</span></h2><div class="crs" id="dsc"><p class="note">Looking for more established channels…</p></div>`;
   ex.scrollTop = 0;
   try {
-    const res = await pool(t.ch, 6, resolve);
+    const res = await pool(t.ch, 8, resolve);
     if (exTopic !== id) return;
-    $('#crs').innerHTML = t.ch.map((h, i) => {
-      const c = res[i];
-      if (!c) return `<div class="cr dim"><span class="av">?</span><div class="crm"><div><b>${esc(h)}</b><span>Not found on YouTube</span></div></div></div>`;
-      return `<div class="cr"><button class="crm" data-ch="${esc(c.id)}">${avHTML(c.id, c.title)}<div><b>${esc(c.title)}</b><span>${esc(h)}</span></div></button>${starBtn(c.id)}</div>`;
-    }).join('');
+    const rows = t.ch.map((h, i) => res[i]).filter(c => c && !hidden[c.id]);
+    $('#hpn').textContent = rows.length;
+    $('#crs').innerHTML = rows.map(c => crRow(c.id, c.title, '')).join('');
   } catch (e) { if (exTopic === id) $('#crs').innerHTML = errHTML(e); }
+  try {
+    const ids = (await discoverTopic(t)).filter(x => !hidden[x] && !(extra[id] || []).includes(x));
+    if (exTopic !== id) return;
+    const known = new Set(t.ch.map(h => LS.get('ch', {})[h]?.id).filter(Boolean));
+    const fresh = ids.filter(x => !known.has(x));
+    await fillAvatars(fresh);
+    if (exTopic !== id) return;
+    $('#dsn').textContent = fresh.length;
+    $('#dsc').innerHTML = fresh.length ? fresh.map(c => crRow(c, NAMES[c], 'Found automatically')).join('') : '<p class="note">Nothing new right now.</p>';
+  } catch (e) { if (exTopic === id) $('#dsc').innerHTML = `<p class="note">${esc(e.message)}</p>`; }
+}
+async function findCreators(topicId, q) {
+  const box = $('#fmr'); if (!box) return;
+  box.innerHTML = '<div class="spin" style="margin:14px auto"></div>';
+  try {
+    const j = await yt('search', { part: 'snippet', type: 'channel', q, maxResults: 15 });
+    const ids = (j.items || []).map(i => i.snippet?.channelId || i.id?.channelId).filter(Boolean);
+    let subs = {};
+    if (ids.length) { const c = await yt('channels', { part: 'snippet,statistics', id: ids.join(','), maxResults: 50 }); for (const ch of c.items || []) { subs[ch.id] = +ch.statistics?.subscriberCount || 0; noteChannel(ch.id, ch.snippet.title, ch.snippet.thumbnails?.default?.url); } }
+    const nf = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : n;
+    box.innerHTML = ids.length ? '<div class="crs fmrl">' + ids.map(c => crRow(c, NAMES[c], nf(subs[c] || 0) + ' subscribers', { add: topicId })).join('') + '</div>' : '<p class="note">No channels found.</p>';
+  } catch (e) { box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`; }
+}
+function hideCreator(id) {
+  hidden[id] = { title: NAMES[id] || '' }; LS.set('hidden', hidden);
+  LS.delPrefix('c:sh:'); LS.delPrefix('c:home'); LS.delPrefix('c:hx:'); shortsLoaded = false;
+  $$(`[data-hidech="${CSS.escape(id)}"]`).forEach(b => b.closest('.cr')?.remove());
+  toast(`Hidden ${NAMES[id] || 'creator'} everywhere. Undo in You → Hidden creators.`);
 }
 function toggleTopic(id) {
   on = on.includes(id) ? on.filter(x => x !== id) : [...on, id];
@@ -1096,6 +1155,9 @@ document.addEventListener('click', e => {
   if (t.closest('[data-back]')) return renderExplore();
   const hg = t.closest('[data-hgo]'); if (hg) { hchip = 'explore'; hx = [hg.dataset.hgo]; LS.set('hx', hx); LS.set('hchip', hchip); setView('home'); renderHome(); return; }
   const g = t.closest('[data-go]'); if (g) { if ($('#sheet').classList.contains('on')) history.back(); return setView(g.dataset.go); }
+  const hc = t.closest('[data-hidech]'); if (hc) { e.stopPropagation(); return hideCreator(hc.dataset.hidech); }
+  const ad = t.closest('[data-addto]'); if (ad) { const tid = ad.dataset.addto, cid = ad.dataset.cid; extra[tid] = [...new Set([...(extra[tid] || []), cid])]; LS.set('extra', extra); LS.delPrefix('c:sh:'); LS.delPrefix('c:hx:'); shortsLoaded = false; ad.textContent = 'Added ✓'; ad.disabled = true; toast(`Added ${NAMES[cid] || 'creator'} to ${TOPIC[tid]?.name}`); return; }
+  const rm = t.closest('[data-rmfrom]'); if (rm) { const tid = rm.dataset.rmfrom; extra[tid] = (extra[tid] || []).filter(x => x !== rm.dataset.cid); LS.set('extra', extra); LS.delPrefix('c:sh:'); LS.delPrefix('c:hx:'); shortsLoaded = false; rm.closest('.cr')?.remove(); toast('Removed from topic'); return; }
   const uh = t.closest('[data-unhide]'); if (uh) { delete hidden[uh.dataset.unhide]; LS.set('hidden', hidden); LS.delPrefix('c:sh:'); shortsLoaded = false; toast('Creator unhidden'); return renderYou(); }
   if (t.id === 'kSave') { key = $('#kIn').value.trim(); LS.set('key', key); toast(key ? 'Key saved' : 'Using the server key'); shortsLoaded = false; renderHome(); renderYou(); }
   if (t.id === 'cSave') { clientId = $('#cIn').value.trim(); LS.set('cid', clientId); tokenClient = null; loadGis(); toast('Client ID saved'); }
@@ -1103,6 +1165,7 @@ document.addEventListener('click', e => {
   if (t.id === 'dSave') { defMin = Math.max(0, +$('#dIn').value || 0); LS.set('defMin', defMin); toast('Saved'); }
   if (t.id === 'refresh') { LS.delPrefix('c:'); shortsLoaded = false; toast('Feeds will reload'); renderHome(); }
 });
+document.addEventListener('submit', e => { const f = e.target.closest('[data-fmc]'); if (!f) return; e.preventDefault(); const q = f.querySelector('input').value.trim(); if (q) findCreators(f.dataset.fmc, q); });
 document.addEventListener('submit', async e => {
   if (e.target.id !== 'lf') return;
   e.preventDefault();
