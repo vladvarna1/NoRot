@@ -502,10 +502,11 @@ function makePlayer(i) {
 const applySound = p => { try { p.unMute(); p.setVolume(sound ? 100 : 0); } catch {} };
 function startRec(rec) {
   try { if (rec.snd !== sound) { applySound(rec.p); rec.snd = sound; } rec.p.playVideo(); rec.slide.classList.remove('paused'); } catch {}
+  // safety net only for autoplay-with-sound being blocked (never started at all) — not for slow buffering
   setTimeout(() => {
-    if (players.get(cur) !== rec) return;
-    try { if (rec.p.getPlayerState() !== 1 && !rec.slide.classList.contains('paused')) { rec.p.mute(); rec.p.playVideo(); } } catch {}
-  }, 1500);
+    if (players.get(cur) !== rec || rec.started || rec.slide.classList.contains('paused')) return;
+    try { const st = rec.p.getPlayerState(); if (st === -1 || st === 5 || st === 2) { rec.p.mute(); rec.p.playVideo(); } } catch {}
+  }, 2500);
 }
 async function activate(i) {
   if (i === cur) return;
