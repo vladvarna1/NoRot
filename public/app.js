@@ -451,7 +451,7 @@ function playShortSearch(q, list, at) {
   startAt = at || 0; shortsLoaded = true;
   setView('shorts'); showMode('search');
 }
-function killPlayers() { for (const r of players.values()) try { r.p.destroy(); } catch {} players.clear(); player = null; }
+function killPlayers() { for (const r of players.values()) try { r.p.destroy(); } catch {} players.clear(); player = null; killPre(); }
 async function showMode(m) {
   if (m === 'funny') m = 'smart';
   mode = m; LS.set('mode', m); shortsLoaded = true;
@@ -508,6 +508,68 @@ function startRec(rec) {
     try { const st = rec.p.getPlayerState(); if (st === -1 || st === 5 || st === 2) { rec.p.mute(); rec.p.playVideo(); } } catch {}
   }, 2500);
 }
+/* ---- Clean start (phones): YouTube's phone player shows ⏮⏸⏭ for ~5 s whenever playback starts, jumps or resumes,
+   but NOT when speed or volume change. So upcoming Shorts are started early in hidden, silent, quarter-speed players;
+   when you swipe, one whose controls have already faded is switched to normal speed and shown. ---- */
+const cleanOn = () => LS.get('cleanStart', true) && !!window.matchMedia?.('(hover: none)').matches;
+const PRE_LIMIT = 3.2, CLEAN_AFTER = 6500, PRE_SLOTS = { 1: 3, 2: 1 };   // slot offset -> how many staggered copies
+const pre = new Map();                                                     // slide index -> [rec]
+function killRec(r) {
+  let f = null; try { f = r.p.getIframe?.(); } catch {}
+  try { r.p.destroy(); } catch {}
+  f?.remove(); r.holder?.remove();
+}
+function killPre(except) { for (const [k, list] of pre) { for (const r of list) if (r !== except) killRec(r); pre.delete(k); } }
+function preRec(i) {
+  const v = feed[i], slide = slotOf(i);
+  if (!v || !slide || slide.classList.contains('gone') || !window.YT?.Player) return null;
+  const holder = document.createElement('div'); holder.className = 'yt';
+  slide.querySelector('.pl').append(holder);
+  const rec = { slide, holder, ready: false, t0: 0, created: Date.now(), p: null, pre: true };
+  rec.p = new YT.Player(holder, {
+    videoId: v.id, width: '100%', height: '100%',
+    playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, playsinline: 1, loop: 1, playlist: v.id, rel: 0, cc_load_policy: 0 },
+    events: {
+      onReady: e => { rec.ready = true; try { e.target.unMute(); e.target.setVolume(0); e.target.setPlaybackRate(0.25); e.target.playVideo(); } catch {} },
+      onStateChange: e => {
+        if (e.data !== 1) return;
+        if (!rec.t0) { rec.t0 = Date.now(); if (!rec.chosen) try { e.target.setPlaybackRate(0.25); } catch {} }
+        if (rec.chosen) { rec.started = true; if (players.get(cur) === rec) slide.classList.add('live'); }
+      }
+    }
+  });
+  return rec;
+}
+function preTick() {
+  if (!cleanOn() || view !== 'shorts' || cur < 0 || !window.YT?.Player) return;
+  const want = new Set(Object.keys(PRE_SLOTS).map(o => cur + +o));
+  for (const [k, list] of [...pre]) if (!want.has(k)) { list.forEach(killRec); pre.delete(k); }
+  for (const [o, n] of Object.entries(PRE_SLOTS)) {
+    const i = cur + +o; if (!feed[i] || i >= rendered) continue;
+    let list = (pre.get(i) || []).filter(r => {
+      let t = 0; try { t = r.p.getCurrentTime() || 0; } catch {}
+      if (r.t0 && t > PRE_LIMIT && n > 1) { killRec(r); return false; }   // ran too far in: replace it
+      return true;
+    });
+    const newest = Math.max(0, ...list.map(r => r.created));
+    if (list.length < n && Date.now() - newest > 4000) { const r = preRec(i); if (r) list.push(r); }
+    pre.set(i, list);
+  }
+}
+setInterval(preTick, 500);
+// pick the best hidden copy for the Short you just landed on
+function takePre(i) {
+  const list = pre.get(i); if (!list?.length) return null;
+  const now = Date.now(), pos = r => { try { return r.p.getCurrentTime() || 0; } catch { return 9; } };
+  const ok = list.filter(r => r.t0 && now - r.t0 >= CLEAN_AFTER).sort((a, b) => pos(a) - pos(b));
+  const pick = ok[0] || list.filter(r => r.t0).sort((a, b) => a.t0 - b.t0)[0];
+  if (!pick) return null;
+  list.filter(r => r !== pick).forEach(killRec); pre.delete(i);
+  pick.chosen = true; pick.started = true;
+  try { pick.p.setPlaybackRate(1); applySound(pick.p); pick.snd = sound; } catch {}
+  pick.slide.classList.add('live'); pick.slide.classList.remove('paused');
+  return pick;
+}
 async function activate(i) {
   if (i === cur) return;
   cur = i;
@@ -521,7 +583,15 @@ async function activate(i) {
   // so every Short you land on starts clean instead of being un-paused
   for (const [k, r] of [...players]) {
     if (k === i) continue;
-    if (k < i || k > i + 3 || r.started) { try { r.p.destroy(); } catch {} players.delete(k); r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); r.slide.classList.remove('live', 'paused'); }
+    if (k < i || k > i + 3 || r.started) { killRec(r); players.delete(k); if (!r.pre) { r.slide.querySelector('.yt')?.remove(); r.slide.querySelector('iframe')?.remove(); } r.slide.classList.remove('live', 'paused'); }
+  }
+  if (cleanOn()) {
+    const got = !players.has(i) && takePre(i);
+    if (got) { players.set(i, got); player = got.p; }
+    else { makePlayer(i); const rec = players.get(i); if (rec) { player = rec.p; if (rec.ready) startRec(rec); } }
+    for (const [k] of [...pre]) if (k <= i) { pre.get(k).forEach(killRec); pre.delete(k); }
+    preTick();
+    return;
   }
   makePlayer(i);
   const rec = players.get(i);
@@ -1044,6 +1114,7 @@ function renderYou() {
   <div class="box">
     <h2>Brain check</h2>
     <p>Minutes of <b>Default</b> Shorts per day before you get a nudge to switch to Smart (then again every 10 minutes). Smart is never limited. 0 turns it off. Today on Default: ${Math.round((today().def || 0) / 60)} min.</p>
+    <label class="tgl"><input type="checkbox" id="csIn" ${LS.get('cleanStart', true) ? 'checked' : ''}> <span><b>Clean start on phones</b><br><small>Hides YouTube's ⏮⏸⏭ controls when you swipe; each Short joins ~2 s in.</small></span></label>
     <label for="dIn">Default Shorts minutes per day</label><input id="dIn" type="number" min="0" inputmode="numeric" value="${defMin}">
     <div class="row"><button class="btn" id="dSave">Save</button><button class="btn" id="refresh">Refresh all feeds</button></div>
   </div>
@@ -1060,7 +1131,7 @@ function setView(v) {
   $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
   $$('.view').forEach(s => s.classList.toggle('on', s.id === v));
   if (v === 'shorts') { if (!shortsLoaded) showMode(mode); else { const r = players.get(cur); if (r && !r.slide.classList.contains('paused')) try { r.p.playVideo(); } catch {} } }
-  else { try { player?.pauseVideo(); } catch {} closeComments(); }
+  else { try { player?.pauseVideo(); } catch {} closeComments(); killPre(); }
   if (v === 'explore' && !exTopic) renderExplore();
   if (v === 'you') renderYou();
   if (v === 'learn') { if (openCourseId) renderCourse(openCourseId); else renderLearn(); }
@@ -1200,6 +1271,7 @@ $('#learn').addEventListener('click', e => {
   const dl = t.closest('[data-ldel]'); if (dl) { if (dl.dataset.confirm) { courses = courses.filter(x => x.id !== dl.dataset.ldel); saveCourses(); return renderLearn(); } dl.dataset.confirm = 1; dl.textContent = 'Tap again to delete'; }
 });
 document.addEventListener('pointerdown', e => { if (tpOpen && !e.target.closest('.tpick')) closeTopicPicker(true); });
+document.addEventListener('change', e => { if (e.target.id === 'csIn') { LS.set('cleanStart', e.target.checked); killPre(); shortsLoaded = false; toast(e.target.checked ? 'Clean start on' : 'Clean start off: Shorts play from the first frame'); } });
 document.addEventListener('change', e => { if (e.target.id === 'hIn' && e.target.files[0]) importHistory(e.target.files[0]); });
 
 /* ================= start ================= */
